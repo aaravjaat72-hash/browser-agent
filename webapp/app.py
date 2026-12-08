@@ -600,6 +600,27 @@ def save_tokens(items):
 
 STATE = {"messages": [], "job": None, "shot": None, "shot_n": 0, "shot_id": 0, "shots": {}, "ask": None, "cmds": [], "status": "idle", "n": 0}
 
+# Parallel browser jobs: up to JOB_CAP run at once (mixed chromium/obscura).
+# JOBS[job_id] holds each job's own state; STATE["job"] is just the job the live UI view follows.
+JOBS = {}
+JOB_CAP = int(os.environ.get("JOB_CAP", "3"))
+ENGINES = ("chromium", "obscura")
+
+
+def active_j():
+    j = STATE.get("job")
+    return JOBS.get(j) if j else None
+
+
+def running_jobs():
+    return {x: s for x, s in JOBS.items() if s["status"] != "done"}
+
+
+def prune_jobs():
+    for x in [x for x, s in JOBS.items() if s["status"] == "done" and time.time() - s.get("t", 0) > 21600]:
+        if STATE.get("job") != x:
+            JOBS.pop(x, None)
+
 DB = sqlite3.connect(os.path.join(HERE, "memory.db"), check_same_thread=False)
 DB.execute("CREATE TABLE IF NOT EXISTS messages(i INTEGER PRIMARY KEY, role TEXT, text TEXT, shot INTEGER, t INTEGER)")
 DB.execute("CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT)")
@@ -1086,26 +1107,45 @@ def handle(text):
         add("agent", reply.strip()); return
     if pre: add("agent", pre)
     with LOCK:
-        busy = STATE["job"] and STATE["status"] not in ("idle", "done")
-    if busy:
-        add("agent", "A browser task is already running. Stop it first, then tell me again."); return
+        prune_jobs()
+        running = running_jobs()
+    if len(running) >= JOB_CAP:
+        add("agent", str(JOB_CAP) + " browser tasks ek saath chal rahe hain. Ek khatam ya stop hone ke baad phir bhejo. 'jobs' likh kar status dekh sakte ho."); return
     today = time.strftime("%Y-%m-%d", time.gmtime(time.time() + 19800))
     with LOCK:
         if DAY["d"] != today: DAY.update(d=today, n=0)
         if DAY["n"] >= TASK_CAP:
             add("agent", "Aaj ka limit ho gaya (" + str(TASK_CAP) + " tasks/day). Kal phir try karo."); return
     hist = "\n".join(f"{m['role']}: {m['text']}" for m in STATE["messages"] if m["role"] in ("user", "agent"))
+    explicit_obscura = "obscura" in text.lower()
+    if explicit_obscura:
+        engine = "obscura"
+    else:
+        rot = int(get_meta("engine_rot", "0") or 0)
+        engine = ENGINES[rot % 2]
+        try: set_meta("engine_rot", str(rot + 1))
+        except Exception: pass
     job = uuid.uuid4().hex[:12]
     with LOCK:
-        STATE.update(job=job, status="starting", ask=None, cmds=[], shot=None, task=task)
+        JOBS[job] = {"task": task, "engine": engine, "status": "starting", "ask": None,
+                     "cmds": [], "shot": None, "shot_n": 0, "t": time.time()}
+        cur = active_j()
+        if not cur or cur["status"] == "done":
+            STATE["job"] = job
     try:
-        dispatch(job, task, hist, engine=("obscura" if "obscura" in text.lower() else "chromium"))
+        dispatch(job, task, hist, engine=engine)
     except Exception as e:
-        with LOCK: STATE["status"] = "idle"
+        with LOCK:
+            JOBS.pop(job, None)
+            if STATE.get("job") == job: STATE["job"] = None
         add("system", "Could not start the job: " + str(e)[:150]); return
     with LOCK: DAY["n"] += 1
-    add("agent", "On it (Obscura engine): " + task[:300] if "obscura" in text.lower() else "On it: " + task[:300])
+    add("agent", "On it (Obscura engine): " + task[:300] if engine == "obscura" else "On it: " + task[:300])
     add("system", "Starting the browser (first start takes 1-2 minutes)...")
+    with LOCK:
+        bg = STATE["job"] != job
+    if bg:
+        add("system", "Ye background job hai (slot " + str(len(running) + 1) + "/" + str(JOB_CAP) + ", " + engine + "). 'jobs' = status, 'view " + job[:4] + "' = live view, 'stop " + job[:4] + "' = stop.")
 
 
 @app.route("/settings")
@@ -1178,7 +1218,7 @@ def job_secrets(job):
     if OPEN: abort(404)
     job_auth(job)
     with LOCK:
-        task = STATE.get("task", "")
+        task = (JOBS.get(job) or {}).get("task", "")
     out = {}
     for c in load_creds():
         if c["site"] and c["site"] in task.lower():
@@ -1198,6 +1238,39 @@ def send():
     text = (request.json or {}).get("text", "").strip()
     if not text: return jsonify(error="empty"), 400
     low = text.lower()
+    if low.strip() in ("jobs", "job", "jobs?", "running", "tasks"):
+        with LOCK:
+            lines = []
+            for x, s in running_jobs().items():
+                live = " (live)" if STATE.get("job") == x else ""
+                lines.append("- " + x[:4] + " [" + s["engine"] + ", " + s["status"] + "]" + live + " " + s["task"][:80])
+        add("user", text)
+        add("agent", "\n".join(lines) if lines else "Koi browser task nahi chal raha.")
+        return jsonify(ok=True)
+    m = re.match(r"^\s*(?:view|live)\s+([0-9a-f]{2,12})\s*$", low)
+    if m:
+        with LOCK:
+            match = [x for x in running_jobs() if x.startswith(m.group(1))]
+            add("user", text)
+            if match:
+                STATE["job"] = match[0]
+                j = JOBS[match[0]]
+                add("system", "Live view ab job " + match[0][:4] + " pe hai (" + j["engine"] + "): " + j["task"][:80])
+            else:
+                add("agent", "Us id se koi running job nahi mila. 'jobs' likh kar list dekho.")
+        return jsonify(ok=True)
+    m = re.match(r"^\s*stop\s+([0-9a-f]{2,12})\s*$", low)
+    if m:
+        with LOCK:
+            match = [x for x in running_jobs() if x.startswith(m.group(1))]
+            add("user", text)
+            if match:
+                j = JOBS[match[0]]
+                j["cmds"].append({"type": "stop"}); j["status"] = "stopping"
+                add("system", "Job " + match[0][:4] + " stop ho rahi hai.")
+            else:
+                add("agent", "Us id se koi running job nahi mila. 'jobs' likh kar list dekho.")
+        return jsonify(ok=True)
     if ("memory" in low or "yaad" in low) and any(w in low for w in ("clear", "delete", "reset", "bhool", "mita", "hata", "saaf")):
         with LOCK:
             STATE["messages"] = []
@@ -1239,10 +1312,11 @@ def send():
     except Exception:
         pass
     with LOCK:
-        asking = STATE["status"] == "asking"
+        aj = active_j()
+        asking = bool(aj) and aj["status"] == "asking"
     if asking:
         with LOCK:
-            STATE["cmds"].append({"type": "resume", "text": text})
+            aj["cmds"].append({"type": "resume", "text": text})
         return jsonify(ok=True)
     threading.Thread(target=handle, args=(text,), daemon=True).start()
     return jsonify(ok=True)
@@ -1253,14 +1327,19 @@ def send():
 def state():
     since = int(request.args.get("since", 0))
     with LOCK:
-        return jsonify(messages=[m for m in STATE["messages"] if m["i"] > since], status=STATE["status"], ask=STATE["ask"],
-                       shot_n=STATE["shot_n"], job=STATE["job"])
+        j = active_j() or {}
+        jobs = [{"id": x, "task": s["task"][:60], "engine": s["engine"], "status": s["status"]}
+                for x, s in JOBS.items() if s["status"] != "done"]
+        return jsonify(messages=[m for m in STATE["messages"] if m["i"] > since], status=j.get("status", "idle"),
+                       ask=j.get("ask"), shot_n=j.get("shot_n", 0), job=STATE.get("job"), jobs=jobs)
 
 
 @app.route("/api/shot")
 @need_login
 def shot():
-    with LOCK: img = STATE["shot"]
+    with LOCK:
+        j = active_j()
+        img = j.get("shot") if j else None
     if not img: abort(404)
     return Response(img, mimetype="image/jpeg")
 
@@ -1281,16 +1360,18 @@ def control():
     if c.get("type") not in ("click", "type", "key", "scroll", "resume", "pause", "stop", "goto"): abort(400)
     keep = {k: c[k] for k in ("type", "x", "y", "text", "key", "dy", "url") if k in c}
     with LOCK:
-        STATE["cmds"].append(keep)
-        STATE["cmds"] = STATE["cmds"][-50:]
+        j = active_j()
+        if not j: return jsonify(ok=False, err="no active job"), 409
+        j["cmds"].append(keep)
+        j["cmds"] = j["cmds"][-50:]
         if c["type"] == "stop":
-            STATE["status"] = "stopping"
+            j["status"] = "stopping"
     return jsonify(ok=True)
 
 
 def job_auth(job):
     tok = request.headers.get("Authorization", "")
-    if not hmac.compare_digest(tok, "Bearer " + CFG["job_secret"]) or job != STATE.get("job"):
+    if not hmac.compare_digest(tok, "Bearer " + CFG["job_secret"]) or job not in JOBS:
         abort(403)
 
 
@@ -1299,27 +1380,31 @@ def job_event(job):
     job_auth(job)
     d = request.get_json(force=True)
     k, t = d.get("kind"), d.get("text", "")
+    j = JOBS[job]
     if k == "shot" and d.get("image"):
         import base64
         with LOCK:
-            STATE["shot"] = base64.b64decode(d["image"]); STATE["shot_n"] += 1
+            img = base64.b64decode(d["image"])
+            j["shot"] = img; j["shot_n"] += 1
             STATE["shot_id"] += 1
-            STATE["shots"][STATE["shot_id"]] = STATE["shot"]
+            STATE["shots"][STATE["shot_id"]] = img
             while len(STATE["shots"]) > 12:
                 del STATE["shots"][min(STATE["shots"])]
-            if STATE["status"] in ("starting",): STATE["status"] = "running"
+            if j["status"] in ("starting",): j["status"] = "running"
     elif k == "status":
         with LOCK:
-            if STATE["status"] in ("starting", "asking"): STATE["status"] = "running"
-            STATE["ask"] = None if STATE["status"] == "running" else STATE["ask"]
+            if j["status"] in ("starting", "asking"): j["status"] = "running"
+            if j["status"] == "running": j["ask"] = None
         add("system", t)
     elif k == "ask":
-        with LOCK: STATE["ask"] = t; STATE["status"] = "asking"
-        add("system", "Needs you: " + t)
+        with LOCK: j["ask"] = t; j["status"] = "asking"
+        add("system", ("Job " + job[:4] + " needs you: " if STATE.get("job") != job else "Needs you: ") + t)
     elif k == "answer":
         with LOCK:
-            STATE["status"] = "done"; STATE["ask"] = None
-            sid = STATE["shot_id"] if STATE.get("shot") else None
+            j["status"] = "done"; j["ask"] = None
+            sid = STATE["shot_id"] if j.get("shot") else None
+            if STATE.get("job") == job:
+                STATE["job"] = next((x for x, s in JOBS.items() if s["status"] != "done"), None)
         add("agent", t, shot=sid)
     return jsonify(ok=True)
 
@@ -1328,8 +1413,9 @@ def job_event(job):
 def job_cmds(job):
     job_auth(job)
     with LOCK:
-        c, STATE["cmds"] = STATE["cmds"], []
-        if any(x.get("type") == "resume" for x in c): STATE["status"] = "running"; STATE["ask"] = None
+        j = JOBS[job]
+        c, j["cmds"] = j["cmds"], []
+        if any(x.get("type") == "resume" for x in c): j["status"] = "running"; j["ask"] = None
     return jsonify(commands=c)
 
 
