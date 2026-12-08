@@ -63,6 +63,16 @@ h1 span{color:var(--cyan)}
 .mic svg{stroke:#cfe6e2}
 .mic.on{background:rgba(255,90,90,.25)}
 .mic.on svg{stroke:#ff8a8a}
+#chips{display:none;gap:8px;flex-wrap:wrap;margin:0 auto 8px;width:100%;max-width:760px}
+.chip{display:flex;align-items:center;gap:7px;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.16);border-radius:14px;padding:5px 8px 5px 6px;font-size:12.5px;max-width:220px}
+.chip img{width:30px;height:30px;object-fit:cover;border-radius:9px}
+.chip .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chip .x{cursor:pointer;color:#ff8a8a;font-weight:700;padding:0 3px}
+#modal{position:fixed;inset:0;z-index:60;display:none;background:rgba(0,0,0,.92);align-items:center;justify-content:center}
+#mbody{width:100%;height:100%;display:flex;align-items:center;justify-content:center}
+#mbody iframe{width:100%;height:100%;border:0}
+#mbody img{max-width:96%;max-height:94%;object-fit:contain;border-radius:10px}
+#mclose{position:fixed;top:12px;right:14px;z-index:61;background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.2);color:#fff;border-radius:50%;width:42px;height:42px;font-size:18px}
 #speak.on{border-color:rgba(20,216,197,.5);color:var(--cyan)}
 #speak.on svg{stroke:var(--cyan)}
 @media(min-width:700px){.app{max-width:760px;margin:0 auto;border-left:1px solid #141a19;border-right:1px solid #141a19}.main{padding-left:8%;padding-right:8%}.header{padding-left:6%;padding-right:6%}.composer-area{padding-left:5%;padding-right:5%}}
@@ -95,24 +105,26 @@ h1 span{color:var(--cyan)}
     <section class="conversation" id="conversation" aria-live="polite"></section>
   </main>
   <div class="composer-area">
+    <div id=chips></div>
     <div id=askbar><span id=asktext></span><div class=askrow><input id=asknote placeholder="Note / OTP / answer (optional)"><button id=cont type="button">Continue</button></div></div>
     <form class="composer" id="form">
       <input id="message" placeholder="Message Nova..." autocomplete="off" aria-label="Message">
       <button class="send mic" type="button" id="clip" aria-label="Upload PDF" style="background:rgba(255,255,255,.08);box-shadow:none;display:grid"><svg viewBox="0 0 24 24" style="stroke:#cfe6e2"><path d="M21 12l-8.5 8.5a5.5 5.5 0 0 1-7.8-7.8L13 4.5a3.7 3.7 0 0 1 5.2 5.2l-8.2 8.2a1.85 1.85 0 0 1-2.6-2.6L14.8 8"/></svg></button>
-      <input type="file" id="pdffile" accept="application/pdf" style="display:none">
+      <input type="file" id="pdffile" accept="application/pdf,image/*,.txt,.csv,.md,.docx" multiple style="display:none">
       <button class="send mic" type="button" id="mic" aria-label="Voice input"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
       <button class="send" type="submit" aria-label="Send"><svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
     </form>
   </div>
 </div>
+<div id=modal><button id=mclose>&#10005;</button><div id=mbody></div></div>
 <script>
 const CSRF="{{csrf}}";let since=0,shotN=0,curStatus='idle';const $=i=>document.getElementById(i);
 const welcome=$('welcome'),conversation=$('conversation'),input=$('message');
 function nearBottom(){const m=document.querySelector('.main');return m.scrollHeight-m.scrollTop-m.clientHeight<160}
-function addBubble(text,kind,shotId){const stick=kind=='user'||nearBottom();const el=document.createElement('div');el.className='bubble '+kind;if(text)el.appendChild(document.createTextNode(text));if(shotId){const im=document.createElement('img');im.src='api/shot/'+shotId;im.alt='screenshot';im.onload=()=>{if(stick)document.querySelector('.main').scrollTop=1e9};im.onerror=()=>{el.remove()};el.appendChild(im)}conversation.appendChild(el);conversation.style.display='flex';welcome.style.display='none';if(stick){const m=document.querySelector('.main');m.scrollTop=1e9}}
+function addBubble(text,kind,shotId){const stick=kind=='user'||nearBottom();const el=document.createElement('div');el.className='bubble '+kind;if(text)el.appendChild(document.createTextNode(text));if(shotId){const im=document.createElement('img');im.src='api/shot/'+shotId;im.alt='screenshot';im.style.cursor='zoom-in';im.onclick=e=>{e.stopPropagation();openModal('<img src=\''+im.src+'\'>')};im.onload=()=>{if(stick)document.querySelector('.main').scrollTop=1e9};im.onerror=()=>{el.remove()};el.appendChild(im)}conversation.appendChild(el);conversation.style.display='flex';welcome.style.display='none';if(stick){const m=document.querySelector('.main');m.scrollTop=1e9}}
 document.querySelectorAll('.suggestion').forEach(btn=>btn.addEventListener('click',()=>{input.value=btn.dataset.prompt+' ';input.focus();}));
 async function api(p,b){const r=await fetch(p,{method:b?'POST':'GET',headers:{'Content-Type':'application/json','X-CSRF':CSRF},body:b?JSON.stringify(b):undefined});return r}
-$('form').addEventListener('submit',async e=>{e.preventDefault();const text=input.value.trim();if(!text)return;input.value='';const r=await api('api/send',{text});if(!r.ok){const j=await r.json();addBubble(j.error||'error','sys')}});
+$('form').addEventListener('submit',async e=>{e.preventDefault();const text=input.value.trim();if(!text&&!staged.length)return;input.value='';if(staged.length)await sendStaged();if(text){const r=await api('api/send',{text});if(!r.ok){const j=await r.json();addBubble(j.error||'error','sys')}}});
 $('takeover').addEventListener('click',()=>{
 if(curStatus=='asking'){addBubble('Control already tumhare paas hai. Preview par tap karke click karo, phir niche Continue dabao.','sys');return}
 if(curStatus=='idle'||curStatus=='done'){addBubble('Abhi koi task nahi chal raha. Pehle koi task start karo, uske baad Take over se browser ka control le sakte ho.','sys');return}
@@ -121,8 +133,23 @@ addBubble('Control mil raha hai... live preview par tap karke click/type karo. N
 let speakOn=false;
 $('speak').onclick=()=>{speakOn=!speakOn;$('speak').classList.toggle('on',speakOn);if(!speakOn&&window.speechSynthesis)speechSynthesis.cancel()};
 function say(t){if(!speakOn||!window.speechSynthesis||!t)return;const u=new SpeechSynthesisUtterance(t.slice(0,500));u.lang=/[\u0900-\u097F]/.test(t)?'hi-IN':'en-IN';speechSynthesis.cancel();speechSynthesis.speak(u)}
+let staged=[];
+function renderChips(){const c=$('chips');c.innerHTML='';c.style.display=staged.length?'flex':'none';staged.forEach((it,idx)=>{const d=document.createElement('div');d.className='chip';if(it.thumb){const im=document.createElement('img');im.src=it.thumb;d.appendChild(im)}const nm=document.createElement('span');nm.className='nm';nm.textContent=it.file.name;d.appendChild(nm);const x=document.createElement('span');x.className='x';x.textContent='\u00d7';x.onclick=()=>{staged.splice(idx,1);renderChips()};d.appendChild(x);c.appendChild(d)})}
 $('clip').onclick=()=>$('pdffile').click();
-$('pdffile').onchange=async e=>{const f=e.target.files[0];if(!f)return;e.target.value='';addBubble('PDF bhej raha hoon: '+f.name,'sys');const fd=new FormData();fd.append('f',f);const r=await fetch('api/pdf',{method:'POST',headers:{'X-CSRF':CSRF},body:fd});const j=await r.json();if(j.ok){addBubble('PDF ready: '+j.name+' - nayi tab me khul rahi hai','sys');window.open(j.url,'_blank')}else addBubble(j.error||'upload failed','sys')};
+$('pdffile').onchange=e=>{for(const f of e.target.files){staged.push({file:f,thumb:f.type.startsWith('image/')?URL.createObjectURL(f):null})}e.target.value='';renderChips()};
+let pdfjsReady=null;
+function loadPdfJs(){if(!pdfjsReady){pdfjsReady=new Promise((res,rej)=>{const sc=document.createElement('script');sc.src='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js';sc.onload=()=>{pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';res()};sc.onerror=rej;document.head.appendChild(sc)})}return pdfjsReady}
+async function extractPdf(f){try{await loadPdfJs();const pdf=await pdfjsLib.getDocument({data:await f.arrayBuffer()}).promise;let out='';for(let p=1;p<=Math.min(pdf.numPages,15);p++){const pg=await pdf.getPage(p);const tc=await pg.getTextContent();out+=tc.items.map(i=>i.str).join(' ')+'\n';if(out.length>6000)break}return out.slice(0,6000)}catch(e){return ''}}
+function openModal(html){$('mbody').innerHTML=html;$('modal').style.display='flex'}
+$('mclose').onclick=()=>{$('modal').style.display='none';$('mbody').innerHTML=''};
+$('modal').onclick=e=>{if(e.target.id=='modal')$('mclose').click()};
+window.addEventListener('message',e=>{if(e.data=='closepdf')$('mclose').click()});
+async function sendStaged(){for(const it of staged){const f=it.file;addBubble('Bhej raha hoon: '+f.name,'sys');const fd=new FormData();fd.append('f',f);const ext=(f.name.split('.').pop()||'').toLowerCase();
+if(ext=='pdf'){fd.append('text',await extractPdf(f))}else if(['txt','csv','md'].includes(ext)){fd.append('text',(await f.text()).slice(0,7000))}
+const r=await fetch('api/upload',{method:'POST',headers:{'X-CSRF':CSRF},body:fd});const j=await r.json();
+if(!j.ok){addBubble(j.error||'upload failed','sys');continue}
+if(j.kind=='pdf'){addBubble('PDF ready: '+j.name+' - yahin khul rahi hai','sys');openModal('<iframe src="'+j.url+'"></iframe>')}}
+staged=[];renderChips()}
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
 if(SR){const mic=$('mic');mic.style.display='grid';let rec=null,on=false;
 mic.onclick=()=>{if(on){rec.stop();return}rec=new SR();rec.lang='en-IN';rec.interimResults=true;on=true;mic.classList.add('on');rec.onresult=e=>{input.value=Array.from(e.results).map(r=>r[0].transcript).join('')};rec.onend=()=>{on=false;mic.classList.remove('on')};rec.onerror=rec.onend;try{rec.start()}catch(x){on=false;mic.classList.remove('on')}};}
@@ -133,7 +160,7 @@ $('cont').addEventListener('click',()=>{api('api/control',{type:'resume',text:$(
 $('img').onclick=e=>{const r=e.target.getBoundingClientRect();const x=(e.clientX-r.left)/r.width*1280,y=(e.clientY-r.top)/r.height*800;api('api/control',{type:'click',x:x,y:y})};
 async function poll(){try{const j=await (await api('api/state?since='+since)).json();
 const fresh=since!==0;
-j.messages.forEach(m=>{const wasFresh=fresh;since=m.i;const kind=m.role=='system'?'sys':(m.role=='user'?'user':'ai');addBubble(m.text,kind,m.shot);if(wasFresh&&kind=='ai'&&m.text)say(m.text)});
+j.messages.forEach(m=>{const wasFresh=fresh;since=m.i;const kind=m.role=='system'?'sys':(m.role=='ai'||m.role=='agent')?'ai':'user';const label=m.role=='file'?('\ud83d\udcce '+m.text):m.text;addBubble(label,kind,m.shot);if(wasFresh&&kind=='ai'&&m.text)say(m.text)});
 curStatus=j.status;$('st').textContent=j.status;
 $('askbar').style.display=j.status=='asking'?'block':'none';$('asktext').textContent=j.ask?('Nova needs you: '+j.ask):'';
 if(j.shot_n!=shotN){shotN=j.shot_n;$('prev').style.display='block';$('img').src='api/shot?'+shotN}

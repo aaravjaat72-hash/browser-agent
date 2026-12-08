@@ -20,7 +20,7 @@ button.on{background:rgba(20,216,197,.18);border-color:#14d8c5;color:#14d8c5}
 </head>
 <body>
 <div id="bar">
-  <a href="./"><button>&larr; Chat</button></a>
+  <a href="./" onclick="if(window.parent!==window){window.parent.postMessage('closepdf','*');return false}"><button>&larr; Chat</button></a>
   <span class="name">{{ name }}</span>
   <button id="tText" class="on">Text</button>
   <button id="tDraw">Draw</button>

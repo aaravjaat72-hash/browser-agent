@@ -53,6 +53,10 @@ STATE = {"messages": [], "job": None, "shot": None, "shot_n": 0, "shot_id": 0, "
 DB = sqlite3.connect(os.path.join(HERE, "memory.db"), check_same_thread=False)
 DB.execute("CREATE TABLE IF NOT EXISTS messages(i INTEGER PRIMARY KEY, role TEXT, text TEXT, shot INTEGER, t INTEGER)")
 DB.execute("CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT)")
+try:
+    DB.execute("ALTER TABLE messages ADD COLUMN data TEXT")
+except Exception:
+    pass
 
 
 def get_meta(k, default=""):
@@ -67,11 +71,12 @@ def set_meta(k, v):
 
 def load_state():
     try:
-        rows = DB.execute("SELECT i,role,text,shot,t FROM messages ORDER BY i DESC LIMIT 200").fetchall()
+        rows = DB.execute("SELECT i,role,text,shot,t,data FROM messages ORDER BY i DESC LIMIT 200").fetchall()
         rows.reverse()
-        for i, role, text, shot, t in rows:
+        for i, role, text, shot, t, data in rows:
             m = {"i": i, "role": role, "text": text, "t": t}
             if shot: m["shot"] = shot
+            if data: m["data"] = data
             STATE["messages"].append(m)
         if rows: STATE["n"] = rows[-1][0]
     except Exception:
@@ -109,16 +114,17 @@ def csrf_ok():
     return OPEN or hmac.compare_digest(request.headers.get("X-CSRF", ""), session.get("csrf", "x"))
 
 
-def add(role, text, shot=None):
+def add(role, text, shot=None, data=None):
     with LOCK:
         STATE["n"] += 1
         m = {"i": STATE["n"], "role": role, "text": text, "t": int(time.time())}
         if shot: m["shot"] = shot
+        if data: m["data"] = data
         STATE["messages"].append(m)
         STATE["messages"] = STATE["messages"][-200:]
         try:
-            DB.execute("INSERT INTO messages(i,role,text,shot,t) VALUES(?,?,?,?,?)",
-                       (m["i"], role, text[:6000], shot, m["t"]))
+            DB.execute("INSERT INTO messages(i,role,text,shot,t,data) VALUES(?,?,?,?,?,?)",
+                       (m["i"], role, text[:6000], shot, m["t"], (data or "")[:8000]))
             DB.execute("DELETE FROM messages WHERE i < ?", (STATE["n"] - 500,))
             DB.commit()
         except Exception:
@@ -237,8 +243,11 @@ def detect_lang(text):
     return "hinglish" if hindi >= max(1, len(words) // 4) else "english"
 
 
-def nv_chat(messages, max_tokens=800, temperature=0.4):
-    body = json.dumps({"model": TEXT_MODEL, "messages": messages, "max_tokens": max_tokens,
+VISION_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
+
+
+def nv_chat(messages, max_tokens=800, temperature=0.4, model=None):
+    body = json.dumps({"model": model or TEXT_MODEL, "messages": messages, "max_tokens": max_tokens,
                        "temperature": temperature}).encode()
     req = urllib.request.Request("https://integrate.api.nvidia.com/v1/chat/completions", body,
                                  {"Authorization": "Bearer " + CFG["nvidia_key"], "Content-Type": "application/json"}, method="POST")
@@ -271,8 +280,15 @@ def llm_chat():
              ". If a task needs a login to a site not in that list, tell Max to add it with the gear (Settings) button at the top, "
              "and never claim you have credentials or will use 'runtime credentials'.")
     with LOCK:
-        msgs = [{"role": "user" if m["role"] == "user" else "assistant", "content": m["text"][:2000]}
-                for m in STATE["messages"] if m["role"] in ("user", "agent")][-40:]
+        msgs = []
+        for m in STATE["messages"]:
+            if m["role"] == "user":
+                msgs.append({"role": "user", "content": (m["text"] or "[image bheji]")[:2000]})
+            elif m["role"] == "file":
+                msgs.append({"role": "user", "content": "[Max ne file attach ki: %s]\n%s" % (m["text"], m.get("data", "")[:3500])})
+            elif m["role"] == "agent":
+                msgs.append({"role": "assistant", "content": m["text"][:2000]})
+        msgs = msgs[-40:]
     lang = get_meta("lang") or "hinglish"
     lang_line = ("\nMax's language for this conversation is Hinglish (romanized Hindi): reply in Hinglish." if lang == "hinglish"
                  else "\nMax's language for this conversation is English: reply in English.")
@@ -511,22 +527,69 @@ PDF_DIR = os.path.join(HERE, "pdfs")
 os.makedirs(PDF_DIR, exist_ok=True)
 
 
-@app.route("/api/pdf", methods=["POST"])
+IMG_EXTS = {"png", "jpg", "jpeg", "webp", "gif"}
+TXT_EXTS = {"txt", "csv", "md", "docx"}
+UP_EXTS = IMG_EXTS | TXT_EXTS | {"pdf"}
+
+
+def docx_text(path):
+    import zipfile
+    try:
+        with zipfile.ZipFile(path) as z:
+            xml = z.read("word/document.xml").decode("utf-8", "ignore")
+        xml = re.sub(r"</w:p>", "\n", xml)
+        return re.sub(r"<[^>]+>", "", xml)[:7000]
+    except Exception:
+        return ""
+
+
+def describe_image(img_bytes, name):
+    import base64 as b
+    b64 = b.b64encode(img_bytes).decode()
+    msgs = [{"role": "user", "content": [
+        {"type": "text", "text": "Max ne ye image bheji hai (%s). 2-4 lines me Hinglish me batao: kya dikh raha hai, aur koi text hai to padh ke batao." % name},
+        {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + b64}}]}]
+    return nv_chat(msgs, max_tokens=400, model=VISION_MODEL).strip()
+
+
+@app.route("/api/upload", methods=["POST"])
 @need_login
-def pdf_upload():
+def upload():
     if not csrf_ok(): abort(403)
     f = request.files.get("f")
-    if not f or not f.filename.lower().endswith(".pdf"):
-        return jsonify(error="Sirf PDF files"), 400
-    pid = uuid.uuid4().hex[:10]
+    if not f or "." not in (f.filename or ""):
+        return jsonify(error="file nahi mili"), 400
     name = os.path.basename(f.filename)[:80]
-    f.save(os.path.join(PDF_DIR, pid + ".pdf"))
-    set_meta("pdfname_" + pid, name)
-    files = sorted((os.path.getmtime(os.path.join(PDF_DIR, x)), x) for x in os.listdir(PDF_DIR) if x.endswith(".pdf"))
-    for _, old_f in files[:-10]:
-        try: os.remove(os.path.join(PDF_DIR, old_f))
-        except Exception: pass
-    return jsonify(ok=True, url="pdf/" + pid, name=name)
+    ext = name.rsplit(".", 1)[1].lower()
+    if ext not in UP_EXTS:
+        return jsonify(error="Ye file type support nahi hai (pdf, image, txt, csv, docx)"), 400
+    fid = uuid.uuid4().hex[:10]
+    path = os.path.join(PDF_DIR, fid + "." + ext)
+    f.save(path)
+    try:
+        old_files = sorted((os.path.getmtime(os.path.join(PDF_DIR, x)), x) for x in os.listdir(PDF_DIR))
+        for _, old_f in old_files[:-15]:
+            os.remove(os.path.join(PDF_DIR, old_f))
+    except Exception:
+        pass
+    if ext == "pdf":
+        set_meta("pdfname_" + fid, name)
+        add("file", name, data=(request.form.get("text") or "")[:7000])
+        return jsonify(ok=True, kind="pdf", url="pdf/" + fid, name=name)
+    if ext in IMG_EXTS:
+        img = open(path, "rb").read()
+        add("user", "", shot=store_shot(img))
+        try:
+            desc = describe_image(img, name)
+        except Exception:
+            desc = "(image dekh nahi payi, model error)"
+        add("agent", "🖼 " + name + ":\n" + desc)
+        return jsonify(ok=True, kind="image", name=name)
+    data = (request.form.get("text") or "").strip()[:7000]
+    if ext == "docx" and not data:
+        data = docx_text(path)
+    add("file", name, data=data)
+    return jsonify(ok=True, kind="text", name=name)
 
 
 @app.route("/pdf/<pid>")
