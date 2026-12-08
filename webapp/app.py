@@ -1,6 +1,6 @@
 """Private web chat for the browser agent. Login protected. Relays tasks to GitHub Actions and shows the live preview.
 Config comes from config.json (not committed): user, pw_hash (scrypt, "salt$hash" hex), session_secret, job_secret, gh_token, repo."""
-import os, re, json, time, uuid, hmac, hashlib, secrets, sqlite3, threading, urllib.request, urllib.parse, base64
+import os, re, json, time, uuid, hmac, hashlib, secrets, sqlite3, threading, urllib.request, urllib.parse, urllib.error, base64
 from flask import Flask, request, jsonify, session, redirect, render_template, Response, abort, url_for
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -246,6 +246,7 @@ def cf_creds():
 def gen_image(prompt):
     full = enhance_image_prompt(prompt)[:700]
     tok, acct = cf_creds()
+    cf_err = ""
     if tok and acct:
         try:
             body = json.dumps({"prompt": full}).encode()
@@ -256,14 +257,18 @@ def gen_image(prompt):
                 data = base64.b64decode(resp["result"]["image"])
                 if len(data) > 5000:
                     return data
-        except Exception:
-            pass
+            cf_err = "cloudflare rejected the request"
+        except urllib.error.HTTPError as e:
+            cf_err = ("aaj ka Cloudflare free image limit (~57/day) khatam, kal subah reset hoga" if e.code in (402, 429)
+                      else "cloudflare error " + str(e.code))
+        except Exception as e:
+            cf_err = "cloudflare error: " + str(e)[:80]
     url = ("https://image.pollinations.ai/prompt/" + urllib.parse.quote(full) +
            "?width=1024&height=1024&nologo=true&model=flux&seed=" + str(uuid.uuid4().int % 10**6))
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
     data = urllib.request.urlopen(req, timeout=150).read()
     if len(data) < 5000:
-        raise ValueError("image service returned an error")
+        raise ValueError(cf_err or "image service returned an error")
     return data
 
 
