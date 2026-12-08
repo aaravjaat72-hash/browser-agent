@@ -14,7 +14,7 @@ JOB_ID = os.environ["JOB_ID"]
 JOB_SECRET = os.environ["JOB_SECRET"]
 MAX_STEPS = int(os.environ.get("MAX_STEPS", "80"))
 HUMAN_TIMEOUT = int(os.environ.get("HUMAN_TIMEOUT_MIN", "30")) * 60
-SECRETS = json.loads(os.environ.get("SITE_SECRETS") or "{}")  # model only sees the key names
+SECRETS = {}  # filled from the app after the browser starts; the model only sees key names
 
 
 def http(url, data=None, headers=None, timeout=120):
@@ -96,10 +96,12 @@ SYSTEM = """You control a web browser to finish the user's task. Reply with ONE 
 Actions: {"a":"goto","url":"..."} {"a":"click","id":N} {"a":"type","id":N,"text":"..."}
 {"a":"secret","id":N,"key":"NAME"} (types a stored secret; you never see it; keys: %s)
 {"a":"press","key":"Enter"} {"a":"look","q":"what to check in the screenshot"} (a vision model answers)
-{"a":"ask","q":"why you need the human"} (captchas, SMS/email codes you cannot read, anything blocked)
+{"a":"ask","q":"why you need the human"} (captchas, OTP/2FA codes, SMS/email codes you cannot read, anything blocked; the human types the answer in the chat and you get it back)
 {"a":"confirm","q":"what you are about to do"} (REQUIRED before payments, posting, deleting, changing account settings, sending messages)
 {"a":"done","result":"final answer for the user"}
 Never try to solve captchas: use ask. Never invent data. Keep the final result short.
+Logging in: use the secret action with the keys listed above (e.g. "<site> username", "<site> password"). Type with secret, never with type. If the site needs a login and there is no key for it, finish with done and tell the user to add that site in Settings (the gear button). Never show or repeat a secret value, and never ask for one in chat.
+OTP/2FA: when a code is needed, use ask with a clear question ("Type the 6-digit code Instagram sent"); the human's reply comes back as your answer.
 Work through the task steps IN ORDER and do not repeat a step that already succeeded (check URL and TEXT after each action). Fill a form field with one type action each, then click submit once. After submitting, read TEXT for the success or error message before moving on. When all sub-tasks are finished, use done and state clearly SUCCESS or FAIL for each sub-task with the evidence you saw (the exact message)."""
 
 
@@ -112,6 +114,11 @@ def main(task, history):
         b = p.chromium.launch()
         page = b.new_context(viewport={"width": 1280, "height": 800}).new_page()
         post("status", "Browser started")
+        try:
+            SECRETS.update(http(f"{APP}/job/{JOB_ID}/secrets", headers={"Authorization": "Bearer " + JOB_SECRET}, timeout=20).get("secrets", {}))
+        except Exception:
+            pass
+        hist[0] = {"role": "system", "content": SYSTEM % list(SECRETS.keys())}
         for step in range(MAX_STEPS):
             for c in commands():
                 if c.get("type") == "stop":
