@@ -851,7 +851,7 @@ def gen_story(spec):
     os.makedirs(d, exist_ok=True)
     for i, s in enumerate(scenes):
         s["seconds"] = min(8, max(3, int(s.get("seconds") or 4)))
-        img = gen_image(str(s["image"])[:600], enhance=False)
+        img = gen_image(str(s["image"])[:600], enhance=False, size=(768, 1344))
         with open(os.path.join(d, "%02d.jpg" % i), "wb") as f:
             f.write(img)
         s["img"] = "/storyimg/%s/%02d.jpg" % (sid, i)
@@ -888,26 +888,44 @@ def cf_creds():
     return "", ""
 
 
-def gen_image(prompt, enhance=True):
+def cf_flux(tok, acct, model, prompt, size=None):
+    if model == "flux-2-klein-4b":
+        boundary = uuid.uuid4().hex
+        fields = {"prompt": prompt}
+        if size:
+            fields["width"], fields["height"] = str(size[0]), str(size[1])
+        body = b"".join(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + k + "\"\r\n\r\n" + v + "\r\n").encode()
+                        for k, v in fields.items()) + ("--" + boundary + "--\r\n").encode()
+        req = urllib.request.Request("https://api.cloudflare.com/client/v4/accounts/%s/ai/run/@cf/black-forest-labs/" % acct + model,
+                                     body, {"Authorization": "Bearer " + tok, "Content-Type": "multipart/form-data; boundary=" + boundary}, method="POST")
+    else:
+        body = json.dumps({"prompt": prompt}).encode()
+        req = urllib.request.Request("https://api.cloudflare.com/client/v4/accounts/%s/ai/run/@cf/black-forest-labs/" % acct + model,
+                                     body, {"Authorization": "Bearer " + tok, "Content-Type": "application/json"}, method="POST")
+    resp = json.loads(urllib.request.urlopen(req, timeout=180).read())
+    if resp.get("success") and (resp.get("result") or {}).get("image"):
+        data = base64.b64decode(resp["result"]["image"])
+        if len(data) > 5000:
+            return data
+    return None
+
+
+def gen_image(prompt, enhance=True, size=None):
     full = (enhance_image_prompt(prompt) if enhance else prompt)[:700]
     tok, acct = cf_creds()
     cf_err = ""
     if tok and acct:
-        try:
-            body = json.dumps({"prompt": full}).encode()
-            req = urllib.request.Request("https://api.cloudflare.com/client/v4/accounts/%s/ai/run/@cf/black-forest-labs/flux-1-schnell" % acct,
-                                         body, {"Authorization": "Bearer " + tok, "Content-Type": "application/json"}, method="POST")
-            resp = json.loads(urllib.request.urlopen(req, timeout=180).read())
-            if resp.get("success") and (resp.get("result") or {}).get("image"):
-                data = base64.b64decode(resp["result"]["image"])
-                if len(data) > 5000:
+        for model in ("flux-2-klein-4b", "flux-1-schnell"):
+            try:
+                data = cf_flux(tok, acct, model, full, size)
+                if data:
                     return data
-            cf_err = "cloudflare rejected the request"
-        except urllib.error.HTTPError as e:
-            cf_err = ("aaj ka Cloudflare free image limit (~57/day) khatam, kal subah reset hoga" if e.code in (402, 429)
-                      else "cloudflare error " + str(e.code))
-        except Exception as e:
-            cf_err = "cloudflare error: " + str(e)[:80]
+                cf_err = "cloudflare rejected the request"
+            except urllib.error.HTTPError as e:
+                cf_err = ("aaj ka Cloudflare free image limit khatam, kal subah reset hoga" if e.code in (402, 429)
+                          else "cloudflare error " + str(e.code))
+            except Exception as e:
+                cf_err = "cloudflare error: " + str(e)[:80]
     url = ("https://image.pollinations.ai/prompt/" + urllib.parse.quote(full) +
            "?width=1024&height=1024&nologo=true&model=flux&seed=" + str(uuid.uuid4().int % 10**6))
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
