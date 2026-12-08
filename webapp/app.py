@@ -53,6 +53,48 @@ TOKENS_FILE = os.path.join(HERE, "tokens.json")
 API_SERVICES = ("github", "vercel", "cloudflare", "huggingface")
 
 
+def load_skills(enabled_only=False):
+    try:
+        q = "SELECT name, instructions, enabled FROM skills" + (" WHERE enabled=1" if enabled_only else "") + " ORDER BY name"
+        return [{"name": n, "instructions": i, "enabled": e} for n, i, e in DB.execute(q).fetchall()]
+    except Exception:
+        return []
+
+
+def skill_command(text):
+    """Parse chat skill commands; returns the reply text, or None if not a skill command."""
+    t = text.strip()
+    m = re.match(r"(?i)^skill\s+add\s+([\w][\w -]{0,38}?)\s*[:\-]\s*(.+)$", t, re.S)
+    if m:
+        name, ins = m.group(1).strip().lower(), m.group(2).strip()[:800]
+        if len(load_skills()) >= 20 and not any(s["name"] == name for s in load_skills()):
+            return "Skill limit full hai (20). Pehle koi purani skill delete karo: 'skill delete <naam>'."
+        DB.execute("INSERT INTO skills(name, instructions, enabled) VALUES(?,?,1) "
+                   "ON CONFLICT(name) DO UPDATE SET instructions=excluded.instructions, enabled=1", (name, ins))
+        DB.commit()
+        return "Skill '%s' save ho gayi aur ON hai. Jab relevant hoga, main usse follow karunga." % name
+    m = re.match(r"(?i)^skill\s+(delete|remove|hata\s*do?|mita\s*do?)\s+(.+)$", t)
+    if m:
+        name = m.group(2).strip().lower()
+        cur = DB.execute("DELETE FROM skills WHERE name=?", (name,))
+        DB.commit()
+        return ("Skill '%s' delete kar di." % name) if cur.rowcount else ("'%s' naam ki koi skill nahi mili." % name)
+    m = re.match(r"(?i)^skill\s+(on|off)\s+(.+)$", t)
+    if m:
+        on, name = m.group(1).lower() == "on", m.group(2).strip().lower()
+        cur = DB.execute("UPDATE skills SET enabled=? WHERE name=?", (1 if on else 0, name))
+        DB.commit()
+        if not cur.rowcount: return "'%s' naam ki koi skill nahi mili." % name
+        return "Skill '%s' ab %s hai." % (name, "ON" if on else "OFF")
+    if re.match(r"(?i)^skills?\s*(list|dikhao|batao|kya hai)?\s*$", t):
+        sk = load_skills()
+        if not sk:
+            return "Abhi koi skill nahi hai. Add karne ke liye: 'skill add <naam>: <instructions>'."
+        lines = ["- %s (%s): %s" % (s["name"], "ON" if s["enabled"] else "OFF", s["instructions"][:80]) for s in sk]
+        return "Tumhari skills (%d):\n" % len(sk) + "\n".join(lines)
+    return None
+
+
 def load_tokens():
     try:
         raw = open(TOKENS_FILE, "rb").read()
@@ -72,6 +114,7 @@ STATE = {"messages": [], "job": None, "shot": None, "shot_n": 0, "shot_id": 0, "
 DB = sqlite3.connect(os.path.join(HERE, "memory.db"), check_same_thread=False)
 DB.execute("CREATE TABLE IF NOT EXISTS messages(i INTEGER PRIMARY KEY, role TEXT, text TEXT, shot INTEGER, t INTEGER)")
 DB.execute("CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT)")
+DB.execute("CREATE TABLE IF NOT EXISTS skills(name TEXT PRIMARY KEY, instructions TEXT, enabled INTEGER DEFAULT 1)")
 try:
     DB.execute("ALTER TABLE messages ADD COLUMN data TEXT")
 except Exception:
@@ -369,7 +412,10 @@ def llm_chat():
                  else "\nMax's language for this conversation is English: reply in English.")
     mem = get_meta("memory")
     mem_line = "\nThings you remember about Max from earlier conversations:\n" + mem if mem else ""
-    return nv_chat([{"role": "system", "content": SYSTEM + saved + lang_line + mem_line}] + msgs)
+    skl = load_skills(enabled_only=True)
+    skl_line = ("\nMax's custom skills - treat these as his standing instructions and follow them when relevant:\n" +
+                "\n".join("- %s: %s" % (s["name"], s["instructions"]) for s in skl)) if skl else ""
+    return nv_chat([{"role": "system", "content": SYSTEM + saved + lang_line + mem_line + skl_line}] + msgs)
 
 
 def handle(text):
@@ -526,6 +572,14 @@ def send():
         except Exception:
             pass
         add("agent", "Theek hai, saari yaadein aur chat history clear kar di. Page ek baar reload kar lo.")
+        return jsonify(ok=True)
+    try:
+        sk_reply = skill_command(text)
+    except Exception:
+        sk_reply = None
+    if sk_reply is not None:
+        add("user", text)
+        add("agent", sk_reply)
         return jsonify(ok=True)
     lang = detect_lang(text)
     if lang:
