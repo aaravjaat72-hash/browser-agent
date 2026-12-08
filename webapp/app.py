@@ -197,9 +197,22 @@ def store_shot(img):
         return STATE["shot_id"]
 
 
+def enhance_image_prompt(p):
+    try:
+        out = nv_chat([{"role": "system", "content":
+                        "Rewrite the user's image request (it may be in Hinglish) into ONE detailed English "
+                        "image-generation prompt. Keep EVERY detail the user asked for (subject, count, colors, "
+                        "any text in the image, style, mood) and add lighting, composition and quality details. "
+                        "One paragraph, max 80 words, output only the prompt."},
+                       {"role": "user", "content": p[:1000]}], max_tokens=180).strip().strip('"').strip()
+        return out or p
+    except Exception:
+        return p
+
+
 def gen_image(prompt):
-    url = ("https://image.pollinations.ai/prompt/" + urllib.parse.quote(prompt[:700]) +
-           "?width=1024&height=1024&nologo=true")
+    url = ("https://image.pollinations.ai/prompt/" + urllib.parse.quote(enhance_image_prompt(prompt)[:700]) +
+           "?width=1024&height=1024&nologo=true&model=flux&seed=" + str(uuid.uuid4().int % 10**6))
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
     data = urllib.request.urlopen(req, timeout=150).read()
     if len(data) < 5000:
@@ -223,7 +236,8 @@ SYSTEM = ("You are the built-in assistant of Max's private browser-agent web app
           "Screenshots are shown to Max in the chat automatically when the task finishes. Never say you cannot take actions or that Max must "
           "use his own browser. When the request is clear, never reply with a menu of options: just run it. "
           "If Max asks you to create, draw or generate a picture or image (not a screenshot of a site), put the image description on ONE line "
-          "starting with \"IMAGE: \" (write a detailed English prompt for the picture). It is generated and shown in the chat automatically. Anything you say goes before that line. Use TASK for doing things on websites and IMAGE for creating pictures.")
+          "starting with \"IMAGE: \" (write a detailed English prompt for the picture). It is generated and shown in the chat automatically. Anything you say goes before that line. Use TASK for doing things on websites and IMAGE for creating pictures. "
+          "When Max refers to an image he sent or one you made (\"aisa hi ek aur banao\", \"make another like this\"), write the IMAGE prompt from that image's details in the chat so the new image matches its subject and style, keeping any changes he asks for.")
 
 
 HINDI_WORDS = set(("ka ki ke hai hain ho karo karna bhej bhejo batao bata bhai mera meri mere mujhe mujhko tum tu "
@@ -283,7 +297,10 @@ def llm_chat():
         msgs = []
         for m in STATE["messages"]:
             if m["role"] == "user":
-                msgs.append({"role": "user", "content": (m["text"] or "[image bheji]")[:2000]})
+                c = (m["text"] or "[image bheji]")[:1200]
+                if m.get("data"):
+                    c += "\n[image description: %s]" % m["data"][:800]
+                msgs.append({"role": "user", "content": c})
             elif m["role"] == "file":
                 msgs.append({"role": "user", "content": "[Max ne file attach ki: %s]\n%s" % (m["text"], m.get("data", "")[:3500])})
             elif m["role"] == "agent":
@@ -543,11 +560,14 @@ def docx_text(path):
         return ""
 
 
-def describe_image(img_bytes, name):
+def describe_image(img_bytes, name, caption=""):
     import base64 as b
     b64 = b.b64encode(img_bytes).decode()
+    q = "Max ne ye image bheji hai (%s). 2-4 lines me Hinglish me batao: kya dikh raha hai, aur koi text hai to padh ke batao." % name
+    if caption:
+        q += " Max ka message iske saath: \"%s\" - description me us angle ko cover karo." % caption[:300]
     msgs = [{"role": "user", "content": [
-        {"type": "text", "text": "Max ne ye image bheji hai (%s). 2-4 lines me Hinglish me batao: kya dikh raha hai, aur koi text hai to padh ke batao." % name},
+        {"type": "text", "text": q},
         {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + b64}}]}]
     return nv_chat(msgs, max_tokens=400, model=VISION_MODEL).strip()
 
@@ -563,6 +583,7 @@ def upload():
     ext = name.rsplit(".", 1)[1].lower()
     if ext not in UP_EXTS:
         return jsonify(error="Ye file type support nahi hai (pdf, image, txt, csv, docx)"), 400
+    caption = (request.form.get("caption") or "").strip()[:2000]
     fid = uuid.uuid4().hex[:10]
     path = os.path.join(PDF_DIR, fid + "." + ext)
     f.save(path)
@@ -575,21 +596,28 @@ def upload():
     if ext == "pdf":
         set_meta("pdfname_" + fid, name)
         add("file", name, data=(request.form.get("text") or "")[:7000])
-        return jsonify(ok=True, kind="pdf", url="pdf/" + fid, name=name)
-    if ext in IMG_EXTS:
+        kind, url = "pdf", "pdf/" + fid
+    elif ext in IMG_EXTS:
         img = open(path, "rb").read()
-        add("user", "", shot=store_shot(img))
+        sid = store_shot(img)
         try:
-            desc = describe_image(img, name)
+            desc = describe_image(img, name, caption)
         except Exception:
-            desc = "(image dekh nahi payi, model error)"
-        add("agent", "🖼 " + name + ":\n" + desc)
-        return jsonify(ok=True, kind="image", name=name)
-    data = (request.form.get("text") or "").strip()[:7000]
-    if ext == "docx" and not data:
-        data = docx_text(path)
-    add("file", name, data=data)
-    return jsonify(ok=True, kind="text", name=name)
+            desc = "(image describe nahi ho payi)"
+        add("user", "🖼 " + name, shot=sid, data=desc)
+        kind, url = "image", ""
+    else:
+        data = (request.form.get("text") or "").strip()[:7000]
+        if ext == "docx" and not data:
+            data = docx_text(path)
+        add("file", name, data=data)
+        kind, url = "text", ""
+    if caption:
+        add("user", caption)
+        threading.Thread(target=handle, args=(caption,), daemon=True).start()
+    else:
+        threading.Thread(target=handle, args=("",), daemon=True).start()
+    return jsonify(ok=True, kind=kind, url=url, name=name, handled=bool(caption))
 
 
 @app.route("/pdf/<pid>")
