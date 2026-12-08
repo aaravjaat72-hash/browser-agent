@@ -362,6 +362,86 @@ def mcp_tools_cached():
     return tools
 
 
+def tm_req(path, method="GET", payload=None, tok=None):
+    body = json.dumps(payload).encode() if payload is not None else None
+    hdrs = {"Content-Type": "application/json", "User-Agent": "nova", "Accept": "application/json"}
+    if tok:
+        hdrs["Authorization"] = "Bearer " + tok
+    req = urllib.request.Request("https://api.mail.tm" + path, body, hdrs, method=method)
+    return json.loads(urllib.request.urlopen(req, timeout=20).read())
+
+
+def tempmail_create_tool(inp):
+    """Create a disposable inbox (mail.tm). Capped per day; one active inbox at a time."""
+    try:
+        st = json.loads(get_meta("tempmail_state") or "{}")
+    except Exception:
+        st = {}
+    today = time.strftime("%Y-%m-%d")
+    if st.get("day") != today:
+        st = {"day": today, "creates": 0}
+    if st.get("address"):
+        return ("Inbox pehle se hai: %s - 'tempmail_list' se mails dekho. Naya chahiye to kal ya pehle wala use karo."
+                % st["address"])
+    if st.get("creates", 0) >= 3:
+        return "Aaj ke 3 temp inbox ho gaye (cap). Kal phir try karo."
+    dom = tm_req("/domains")["hydra:member"][0]["domain"]
+    local = ("nova" + uuid.uuid4().hex[:10])[:20]
+    addr = local + "@" + dom
+    pw = uuid.uuid4().hex
+    tm_req("/accounts", "POST", {"address": addr, "password": pw})
+    tok = tm_req("/token", "POST", {"address": addr, "password": pw})["token"]
+    st.update({"address": addr, "pw": pw, "token": tok, "creates": st.get("creates", 0) + 1})
+    set_meta("tempmail_state", json.dumps(st))
+    return ("Temp inbox ready: %s - is address se signup karo. Mails aane par 'tempmail_list' (30-60s mein aati hain), "
+            "phir 'tempmail_read | <number>' se verification link/code nikalo." % addr)
+
+
+def tempmail_list_tool(inp):
+    try:
+        st = json.loads(get_meta("tempmail_state") or "{}")
+    except Exception:
+        st = {}
+    if not st.get("address"):
+        return "Koi temp inbox nahi - pehle 'tempmail_create' chalao."
+    r = tm_req("/messages", tok=st["token"])
+    msgs = r.get("hydra:member", [])
+    if not msgs:
+        return "Inbox %s khaali hai (abhi koi mail nahi aayi)." % st["address"]
+    lines = []
+    for i, m in enumerate(msgs[:10], 1):
+        lines.append("%d. %s | %s | %s" % (i, (m.get("from") or {}).get("address", "?"),
+                                           m.get("subject", ""), m.get("createdAt", "")[:16]))
+    return "Inbox %s:\n" % st["address"] + "\n".join(lines)
+
+
+def tempmail_read_tool(inp):
+    try:
+        st = json.loads(get_meta("tempmail_state") or "{}")
+    except Exception:
+        st = {}
+    if not st.get("address"):
+        return "Koi temp inbox nahi - pehle 'tempmail_create' chalao."
+    r = tm_req("/messages", tok=st["token"])
+    msgs = r.get("hydra:member", [])
+    try:
+        idx = max(1, int(inp.strip() or "1")) - 1
+    except Exception:
+        idx = 0
+    if idx >= len(msgs):
+        return "Mail number %d nahi mila (sirf %d mails hain)." % (idx + 1, len(msgs))
+    full = tm_req("/messages/" + msgs[idx]["id"], tok=st["token"])
+    text = (full.get("text") or "")[:4000]
+    links = [u.rstrip('.,;)!?') for u in re.findall(r"https?://[^\s<>()\[\]']+", text) if "mail.tm" not in u][:5]
+    codes = re.findall(r"\b\d{4,8}\b", text)[:5]
+    out = "From: %s\nSubject: %s\n%s" % ((full.get("from") or {}).get("address", "?"), full.get("subject", ""), text[:1500])
+    if links:
+        out += "\nLINKS: " + " ; ".join(links)
+    if codes:
+        out += "\nCODES: " + ", ".join(codes)
+    return out
+
+
 def run_tool(name, inp):
     if name == "web_search":
         return web_search_tool(inp)
@@ -375,6 +455,12 @@ def run_tool(name, inp):
         return gh_list_files_tool(inp)
     if name == "github_read_file":
         return gh_read_file_tool(inp)
+    if name == "tempmail_create":
+        return tempmail_create_tool(inp)
+    if name == "tempmail_list":
+        return tempmail_list_tool(inp)
+    if name == "tempmail_read":
+        return tempmail_read_tool(inp)
     for t in mcp_tools_cached():
         if t["name"] == name:
             try:
@@ -684,7 +770,9 @@ SYSTEM = ("You are the built-in assistant of Max's private browser-agent web app
           "browser task, so emit the TASK line exactly as usual and do not mention engines to Max. "
           "TOOLS: when answering needs current data from the web or a connected service, put ONE line starting with 'TOOL: ' like "
           "'TOOL: web_search | <query>' or 'TOOL: <name> | <input>'; the tool result comes back to you and then you answer Max normally. "
-          "Never invent tool results. At most one TOOL line, and only when truly needed - otherwise just answer, or use TASK/IMAGE as usual.")
+          "Never invent tool results. At most one TOOL line, and only when truly needed - otherwise just answer, or use TASK/IMAGE as usual. "
+          "TEMP MAIL RULES: use tempmail only to sign up for FREE services Max asked for; never for paid trials or anything needing a card; never to create many accounts to dodge limits; "
+          "always say which site the inbox is for; if the site shows a captcha, that goes to Max through the normal task flow, never solved automatically.")
 
 
 HINDI_WORDS = set(("ka ki ke hai hain ho karo karna bhej bhejo batao bata bhai mera meri mere mujhe mujhko tum tu "
@@ -800,7 +888,10 @@ def llm_chat():
              {"name": "github_create_repo", "desc": "create a repo (input: <naam> | private/public | description) - needs Max's confirmation"},
              {"name": "github_write_file", "desc": "create/update a file and commit (input: <owner>/<repo> | <path> | <full content>) - needs Max's confirmation"},
              {"name": "github_list_files", "desc": "list files in a repo/folder (input: <owner>/<repo>[/<folder>])"},
-             {"name": "github_read_file", "desc": "read a file from a repo (input: <owner>/<repo>/<path>)"}]
+             {"name": "github_read_file", "desc": "read a file from a repo (input: <owner>/<repo>/<path>)"},
+             {"name": "tempmail_create", "desc": "create a disposable email inbox for a signup (no input) - max 3/day; ALWAYS tell Max in the reply which site/account this inbox is for BEFORE using it"},
+             {"name": "tempmail_list", "desc": "list mails in the temp inbox (no input)"},
+             {"name": "tempmail_read", "desc": "read mail N and extract verification links/codes (input: number, default 1)"}]
     tools += mcp_tools_cached()
     tools_line = "\nAvailable tools (use via the TOOL: line): " + "; ".join(
         "%s - %s" % (t["name"], t.get("desc", "")) for t in tools[:15])
