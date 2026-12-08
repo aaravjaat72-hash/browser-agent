@@ -17,8 +17,12 @@ HUMAN_TIMEOUT = int(os.environ.get("HUMAN_TIMEOUT_MIN", "30")) * 60
 SECRETS = {}  # filled from the app after the browser starts; the model only sees key names
 
 
+UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"}
+
+
 def http(url, data=None, headers=None, timeout=120):
-    req = urllib.request.Request(url, data=data, headers=headers or {})
+    h = dict(UA); h.update(headers or {})
+    req = urllib.request.Request(url, data=data, headers=h)
     with urllib.request.urlopen(req, timeout=timeout) as r:
         b = r.read()
         return json.loads(b) if b else {}
