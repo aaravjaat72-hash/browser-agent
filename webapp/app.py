@@ -649,7 +649,7 @@ def llm_chat_extra(prev_reply, tool_name, result):
         hist = [m for m in STATE["messages"] if m["role"] in ("user", "agent")][-8:]
     for m in hist:
         msgs.append({"role": "user" if m["role"] == "user" else "assistant", "content": (m["text"] or "")[:1000]})
-    return nv_chat(msgs, max_tokens=800)
+    return nv_chat(msgs, max_tokens=2000)
 
 
 def lang_line_for():
@@ -679,7 +679,11 @@ def handle(text):
             add("system", "Tool: " + tname)
             result = run_tool(tname, tinp)
             follow = llm_chat_extra(reply, tname, result)
-            if follow: reply = follow
+            if follow and "TOOL:" not in follow.upper():
+                reply = follow
+            else:
+                reply = "\n".join(l for l in reply.splitlines() if not l.strip().upper().startswith("TOOL:")).strip() or \
+                        "Tool ne yeh bataya:\n" + result[:800]
         except Exception as e:
             reply = "Tool chalane me dikkat aayi (" + str(e)[:80] + "). Seedha jawab deta hoon: " + reply.replace("TOOL:", "").strip()[:200]
     task = image = None
