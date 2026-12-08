@@ -617,8 +617,9 @@ def groq_token():
 
 
 def groq_chat(messages, max_tokens=800, temperature=0.4):
-    body = json.dumps({"model": GROQ_MODEL, "messages": messages, "max_tokens": max_tokens,
-                       "temperature": temperature}).encode()
+    # gpt-oss spends tokens on hidden reasoning, so floor the budget
+    body = json.dumps({"model": GROQ_MODEL, "messages": messages, "max_tokens": max(max_tokens, 1500),
+                       "temperature": temperature, "reasoning_effort": "low"}).encode()
     req = urllib.request.Request("https://api.groq.com/openai/v1/chat/completions", body,
                                  {"Authorization": "Bearer " + groq_token(), "Content-Type": "application/json",
                                   "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"}, method="POST")
