@@ -12,7 +12,7 @@ VISION_MODEL = os.environ.get("VISION_MODEL") or "nvidia/nemotron-3.5-super-vl-1
 APP = os.environ["APP_URL"].rstrip("/")
 JOB_ID = os.environ["JOB_ID"]
 JOB_SECRET = os.environ["JOB_SECRET"]
-MAX_STEPS = int(os.environ.get("MAX_STEPS", "40"))
+MAX_STEPS = int(os.environ.get("MAX_STEPS", "80"))
 HUMAN_TIMEOUT = int(os.environ.get("HUMAN_TIMEOUT_MIN", "30")) * 60
 SECRETS = json.loads(os.environ.get("SITE_SECRETS") or "{}")  # model only sees the key names
 
@@ -99,7 +99,8 @@ Actions: {"a":"goto","url":"..."} {"a":"click","id":N} {"a":"type","id":N,"text"
 {"a":"ask","q":"why you need the human"} (captchas, SMS/email codes you cannot read, anything blocked)
 {"a":"confirm","q":"what you are about to do"} (REQUIRED before payments, posting, deleting, changing account settings, sending messages)
 {"a":"done","result":"final answer for the user"}
-Never try to solve captchas: use ask. Never invent data. Keep the final result short."""
+Never try to solve captchas: use ask. Never invent data. Keep the final result short.
+Work through the task steps IN ORDER and do not repeat a step that already succeeded (check URL and TEXT after each action). Fill a form field with one type action each, then click submit once. After submitting, read TEXT for the success or error message before moving on. When all sub-tasks are finished, use done and state clearly SUCCESS or FAIL for each sub-task with the evidence you saw (the exact message)."""
 
 
 def main(task, history):
@@ -125,7 +126,7 @@ def main(task, history):
                 hist.append({"role": "user", "content": "Invalid JSON. Reply with one JSON action."}); continue
             hist.append({"role": "assistant", "content": json.dumps(act)})
             a = act.get("a")
-            post("status", f"Step {step + 1}: {a} " + str(act.get("url") or act.get("q") or act.get("key") or ""))
+            post("status", f"Step {step + 1}: {a} " + str(act.get("url") or act.get("q") or act.get("key") or ("element " + str(act.get("id")) if "id" in act else "")) + " @ " + page.url[:80])
             try:
                 if a == "goto": page.goto(act["url"], timeout=45000)
                 elif a == "click": page.click(f'[data-ag="{act["id"]}"]', timeout=10000)
