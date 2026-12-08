@@ -1,0 +1,30 @@
+name: story-render
+on:
+  workflow_dispatch:
+    inputs:
+      job_id: { description: "job id from the web app", required: true }
+      sid: { description: "story id", required: true }
+      payload: { description: "story JSON", required: true }
+run-name: "story ${{ inputs.sid }}"
+permissions:
+  contents: read
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - name: Install tools
+        run: |
+          pip install edge-tts
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg fonts-noto-core
+      - name: Render story
+        env:
+          APP_URL: ${{ secrets.APP_URL }}
+          JOB_SECRET: ${{ secrets.JOB_SECRET }}
+          SID: ${{ inputs.sid }}
+          JOB_ID: ${{ inputs.job_id }}
+          PAYLOAD: ${{ inputs.payload }}
+        run: python agent/render.py

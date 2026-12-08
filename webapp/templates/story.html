@@ -23,21 +23,50 @@
 <div id="bar">
   <button id="play">&#9654; Play</button>
   <button id="mute">&#128266; Voice ON</button>
-  <button id="dl">&#11015; Download WebM</button>
+  <button id="mp4" disabled>&#9203; MP4 ban raha hai...</button>
+  <button id="dl" style="font-size:12px;opacity:.8">&#11015; WebM (recording)</button>
 </div>
-<div id="note">Play me Hindi voiceover aata hai. Download (WebM) me video + captions aate hain, voiceover nahi (browser limit).</div>
+<div id="note">Play me Hindi voiceover aata hai. Download MP4 (voiceover ke saath) chalu hota hai jab GitHub runner render poora kare (~3-5 min). WebM recording me tab khula rakhna padta hai.</div>
 <script>
 const STORY = {{ story_json | safe }};
+const SID = "{{ sid }}";
 const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
 const W = 720, H = 1280, SC = STORY.scenes || [];
 document.getElementById('ttl').textContent = STORY.title + '  ·  ' + SC.length + ' scenes';
 
 const imgs = SC.map((s, i) => { const im = new Image(); im.src = s.img; im.onload = () => { if (i === 0) drawFrame(0); }; return im; });
 const starts = []; { let t = 0; for (const s of SC) { starts.push(t); t += (s.seconds || 4); } }
-const TOTAL = starts.length ? starts[starts.length - 1] + (SC[SC.length - 1].seconds || 4) : 0;
+let TOTAL = starts.length ? starts[starts.length - 1] + (SC[SC.length - 1].seconds || 4) : 0;
 
 let playing = false, base = 0, t0 = 0, cur = -1, muted = false, rec = null, chunks = [];
-const playBtn = document.getElementById('play'), muteBtn = document.getElementById('mute'), dlBtn = document.getElementById('dl');
+const playBtn = document.getElementById('play'), muteBtn = document.getElementById('mute'), dlBtn = document.getElementById('dl'), mp4Btn = document.getElementById('mp4');
+
+let metaT = 0;
+function pollMeta() {
+  fetch('/storymeta/' + SID).then(r => r.json()).then(m => {
+    if (m.mp4) {
+      mp4Btn.disabled = false;
+      mp4Btn.innerHTML = '&#11015; Download MP4';
+      if (!playing && Array.isArray(m.seconds) && m.seconds.length === SC.length) {
+        m.seconds.forEach((v, k) => { SC[k].seconds = v; });
+        starts.length = 0; let t = 0;
+        for (const s of SC) { starts.push(t); t += (s.seconds || 4); }
+        TOTAL = starts[starts.length - 1] + (SC[SC.length - 1].seconds || 4);
+      }
+      return;
+    }
+    if (++metaT < 72) setTimeout(pollMeta, 5000);
+    else mp4Btn.innerHTML = '&#9888; MP4 nahi bana - WebM use karo';
+  }).catch(() => { if (++metaT < 72) setTimeout(pollMeta, 5000); });
+}
+pollMeta();
+mp4Btn.onclick = () => {
+  if (mp4Btn.disabled) return;
+  const a = document.createElement('a');
+  a.href = '/storymp4/' + SID;
+  a.download = (STORY.title || 'story').replace(/[^\wऀ-ॿ]+/g, '-').replace(/^-+|-+$/g, '') + '.mp4';
+  a.click();
+};
 
 let voice = null;
 function pickVoice() {
@@ -47,10 +76,30 @@ function pickVoice() {
 }
 if ('speechSynthesis' in window) { speechSynthesis.onvoiceschanged = pickVoice; pickVoice(); }
 
-function speak(txt) {
-  if (muted || !('speechSynthesis' in window)) return;
+const AC = (window.AudioContext || window.webkitAudioContext) ? new (window.AudioContext || window.webkitAudioContext)() : null;
+const masterGain = AC ? AC.createGain() : null;
+if (AC) masterGain.connect(AC.destination);
+const bufs = SC.map(() => null);
+let curSrc = null;
+if (AC) SC.forEach((s, i) => {
+  if (!s.audio) return;
+  fetch(s.audio).then(r => r.arrayBuffer()).then(ab => AC.decodeAudioData(ab)).then(b => { bufs[i] = b; }).catch(() => {});
+});
+
+function speak(i) {
+  if (muted) return;
+  if (AC && bufs[i]) {
+    if (curSrc) { try { curSrc.stop(); } catch (e) {} }
+    const src = AC.createBufferSource();
+    src.buffer = bufs[i];
+    src.connect(masterGain);
+    curSrc = src;
+    src.start();
+    return;
+  }
+  if (!('speechSynthesis' in window)) return;
   speechSynthesis.cancel();
-  const u = new SpeechSynthesisUtterance(txt);
+  const u = new SpeechSynthesisUtterance(SC[i].caption);
   u.lang = voice ? voice.lang : 'hi-IN';
   if (voice) u.voice = voice;
   u.rate = 0.95;
@@ -143,7 +192,7 @@ function tick() {
   const t = base + (performance.now() - t0) / 1000;
   if (t >= TOTAL) { stopPlay(); drawFrame(TOTAL - 0.01); return; }
   const i = sceneAt(t);
-  if (i !== cur) { cur = i; speak(SC[i].caption); }
+  if (i !== cur) { cur = i; speak(i); }
   drawFrame(t);
   requestAnimationFrame(tick);
 }
@@ -166,27 +215,37 @@ function stopPlay() {
 }
 
 playBtn.onclick = () => {
-  if (playing) { base += (performance.now() - t0) / 1000; playing = false; playBtn.innerHTML = '&#9654; Play'; if ('speechSynthesis' in window) speechSynthesis.cancel(); }
-  else startPlay();
+  if (playing) { base += (performance.now() - t0) / 1000; playing = false; playBtn.innerHTML = '&#9654; Play'; if ('speechSynthesis' in window) speechSynthesis.cancel(); if (curSrc) { try { curSrc.stop(); } catch (e) {} curSrc = null; } }
+  else { if (AC && AC.state === 'suspended') AC.resume(); startPlay(); }
 };
 
 muteBtn.onclick = () => {
   muted = !muted;
   muteBtn.innerHTML = muted ? '&#128263; Voice OFF' : '&#128266; Voice ON';
   if (muted && 'speechSynthesis' in window) speechSynthesis.cancel();
-  else if (!muted && playing && cur >= 0) speak(SC[cur].caption);
+  if (muted && curSrc) { try { curSrc.stop(); } catch (e) {} curSrc = null; }
+  else if (!muted && playing && cur >= 0) speak(cur);
 };
 
 dlBtn.onclick = () => {
   if (rec || !TOTAL) return;
   if ('speechSynthesis' in window) speechSynthesis.cancel();
+  if (AC && AC.state === 'suspended') AC.resume();
   let mr;
   const stream = cv.captureStream(30);
-  try { mr = new MediaRecorder(stream, { mimeType: 'video/webm;codecs=vp9' }); }
-  catch (e) { try { mr = new MediaRecorder(stream, { mimeType: 'video/webm' }); } catch (e2) { mr = new MediaRecorder(stream); } }
+  let combined = stream, recDest = null;
+  if (AC && bufs.some(b => b)) {
+    recDest = AC.createMediaStreamDestination();
+    masterGain.connect(recDest);
+    combined = new MediaStream([...stream.getVideoTracks(), ...recDest.stream.getAudioTracks()]);
+  }
+  window.__recStream = combined;
+  try { mr = new MediaRecorder(combined, { mimeType: 'video/webm;codecs=vp9' }); }
+  catch (e) { try { mr = new MediaRecorder(combined, { mimeType: 'video/webm' }); } catch (e2) { mr = new MediaRecorder(combined); } }
   chunks = [];
   mr.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
   mr.onstop = () => {
+    if (recDest) { try { masterGain.disconnect(recDest); } catch (e) {} }
     const b = new Blob(chunks, { type: 'video/webm' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(b);

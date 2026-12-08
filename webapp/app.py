@@ -1,6 +1,6 @@
 """Private web chat for the browser agent. Login protected. Relays tasks to GitHub Actions and shows the live preview.
 Config comes from config.json (not committed): user, pw_hash (scrypt, "salt$hash" hex), session_secret, job_secret, gh_token, repo."""
-import os, re, json, time, uuid, hmac, hashlib, secrets, sqlite3, threading, urllib.request, urllib.parse, urllib.error, base64
+import os, re, json, time, uuid, hmac, hashlib, secrets, sqlite3, threading, urllib.request, urllib.parse, urllib.error, base64, subprocess, sys
 from flask import Flask, request, jsonify, session, redirect, render_template, Response, abort, url_for
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -775,6 +775,31 @@ def dispatch(job_id, task, history, engine="chromium"):
     urllib.request.urlopen(req, timeout=30).read()
 
 
+def dispatch_story(job_id, sid, st):
+    payload = {"title": st["title"], "lang": st.get("lang") or "hi",
+               "scenes": [{"caption": s["caption"], "seconds": s["seconds"],
+                           "img": "https://t-fe2kgayc.go.altare.global" + s["img"]} for s in st["scenes"]]}
+    body = json.dumps({"ref": "main", "inputs": {"job_id": job_id, "sid": sid, "payload": json.dumps(payload)}}).encode()
+    req = urllib.request.Request(f"https://api.github.com/repos/{CFG['repo']}/actions/workflows/story.yml/dispatches", body,
+                                 {"Authorization": "Bearer " + CFG["gh_token"], "Accept": "application/vnd.github+json"}, method="POST")
+    urllib.request.urlopen(req, timeout=30).read()
+
+
+def start_story(spec):
+    add("system", "Story video ban rahi hai (scenes likhna + images) - 2-4 min lag sakte hain, ruko...")
+    try:
+        sid, st, used = gen_story(spec)
+        warn = "\nNote: FLUX ka aaj ka free limit (~57 images) ke paas hai, kuch scenes fallback se bane." if used + len(st["scenes"]) > 50 else ""
+        add("agent", "Story ready: " + st["title"] + " (" + str(len(st["scenes"])) + " scenes). Play dabao!" + warn, story=sid)
+        try:
+            dispatch_story("story-" + sid, sid, st)
+            add("system", "Voice + MP4 render GitHub runner pe chal raha hai (~3-5 min). Story page ka Download MP4 button apne aap chalu ho jayega.")
+        except Exception as e:
+            add("system", "MP4 render dispatch nahi hua (" + str(e)[:80] + "). WebM recording download abhi bhi kaam karega.")
+    except Exception as e:
+        add("agent", "Story video nahi ban payi (" + str(e)[:100] + ").")
+
+
 def store_shot(img):
     with LOCK:
         STATE["shot_id"] += 1
@@ -855,6 +880,7 @@ def gen_story(spec):
         with open(os.path.join(d, "%02d.jpg" % i), "wb") as f:
             f.write(img)
         s["img"] = "/storyimg/%s/%02d.jpg" % (sid, i)
+        s["audio"] = "/storyaudio/%s/%02d.mp3" % (sid, i)
     set_meta("story_img_n", str(used + len(scenes)))
     with open(os.path.join(d, "story.json"), "w") as f:
         json.dump(st, f)
@@ -1173,13 +1199,7 @@ def handle(text):
         pre = reply[:reply.upper().rfind(marker)].strip() or None
     if story:
         if pre: add("agent", pre)
-        add("system", "Story video ban rahi hai (scenes likhna + images) - 2-4 min lag sakte hain, ruko...")
-        try:
-            sid, st, used = gen_story(story)
-            warn = "\nNote: FLUX ka aaj ka free limit (~57 images) ke paas hai, kuch scenes fallback se bane." if used + len(st["scenes"]) > 50 else ""
-            add("agent", "Story ready: " + st["title"] + " (" + str(len(st["scenes"])) + " scenes). Play dabao!" + warn, story=sid)
-        except Exception as e:
-            add("agent", "Story video nahi ban payi (" + str(e)[:100] + ").")
+        start_story(story)
         return
     if video:
         if pre: add("agent", pre)
@@ -1377,13 +1397,7 @@ def send():
     if (re.search(r"(story|kahani|katha)", low) and re.search(r"(video|film|clip|banao|banavo|banaiye|bana do|chahiye|banake)", low)
             and not re.search(r"(kholo|open|youtube|instagram|http)", low)):
         add("user", text)
-        add("system", "Story video ban rahi hai (scenes likhna + images) - 2-4 min lag sakte hain, ruko...")
-        try:
-            sid, st, used = gen_story(text)
-            warn = "\nNote: FLUX ka aaj ka free limit (~57 images) ke paas hai, kuch scenes fallback se bane." if used + len(st["scenes"]) > 50 else ""
-            add("agent", "Story ready: " + st["title"] + " (" + str(len(st["scenes"])) + " scenes). Play dabao!" + warn, story=sid)
-        except Exception as e:
-            add("agent", "Story video nahi ban payi (" + str(e)[:100] + ").")
+        start_story(text)
         return jsonify(ok=True)
     try:
         sk_reply = skill_command(text)
@@ -1663,7 +1677,76 @@ def story_page(sid):
     if not os.path.isfile(p): abort(404)
     with open(p) as f:
         st = json.load(f)
-    return render_template("story.html", story=st, story_json=json.dumps(st).replace("</", "<\\/"))
+    return render_template("story.html", story=st, sid=sid, story_json=json.dumps(st).replace("</", "<\\/"))
+
+
+def story_job_auth(sid):
+    tok = request.headers.get("Authorization", "")
+    if not hmac.compare_digest(tok, "Bearer " + CFG["job_secret"]): abort(403)
+    if not re.fullmatch(r"[0-9a-f]{6,16}", sid): abort(404)
+
+
+@app.route("/story/<sid>/file/<name>", methods=["POST"])
+def story_file_up(sid, name):
+    story_job_auth(sid)
+    if not (re.fullmatch(r"\d{2}\.mp3", name) or name == "story.mp4"): abort(404)
+    d = os.path.join(HERE, "stories", sid)
+    if not os.path.isdir(d): abort(404)
+    data = request.get_data()
+    if not data or len(data) > 62914560: abort(400)
+    with open(os.path.join(d, name), "wb") as f:
+        f.write(data)
+    return jsonify(ok=True, bytes=len(data))
+
+
+@app.route("/story/<sid>/render_done", methods=["POST"])
+def story_render_done(sid):
+    story_job_auth(sid)
+    p = os.path.join(HERE, "stories", sid, "story.json")
+    if not os.path.isfile(p): abort(404)
+    d = request.get_json(force=True)
+    with open(p) as f:
+        st = json.load(f)
+    secs = d.get("seconds") or []
+    for i, s in enumerate(st.get("scenes", [])):
+        if i < len(secs):
+            try: s["seconds"] = min(12, max(3, int(secs[i])))
+            except Exception: pass
+    with open(p, "w") as f:
+        json.dump(st, f)
+    return jsonify(ok=True)
+
+
+@app.route("/storymeta/<sid>")
+@need_login
+def story_meta(sid):
+    if not re.fullmatch(r"[0-9a-f]{6,16}", sid): abort(404)
+    p = os.path.join(HERE, "stories", sid, "story.json")
+    if not os.path.isfile(p): abort(404)
+    with open(p) as f:
+        st = json.load(f)
+    return jsonify(mp4=os.path.isfile(os.path.join(HERE, "stories", sid, "story.mp4")),
+                   seconds=[s.get("seconds", 4) for s in st.get("scenes", [])])
+
+
+@app.route("/storymp4/<sid>")
+@need_login
+def story_mp4(sid):
+    if not re.fullmatch(r"[0-9a-f]{6,16}", sid): abort(404)
+    p = os.path.join(HERE, "stories", sid, "story.mp4")
+    if not os.path.isfile(p): abort(404)
+    with open(p, "rb") as f:
+        return Response(f.read(), mimetype="video/mp4")
+
+
+@app.route("/storyaudio/<sid>/<name>")
+@need_login
+def story_audio(sid, name):
+    if not re.fullmatch(r"[0-9a-f]{6,16}", sid) or not re.fullmatch(r"\d{2}\.mp3", name): abort(404)
+    p = os.path.join(HERE, "stories", sid, name)
+    if not os.path.isfile(p): abort(404)
+    with open(p, "rb") as f:
+        return Response(f.read(), mimetype="audio/mpeg")
 
 
 @app.route("/storyimg/<sid>/<name>")
