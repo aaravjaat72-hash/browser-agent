@@ -1,75 +1,81 @@
-"""Small browser agent. Text model drives Playwright; a vision model looks at screenshots.
-Secrets come from env only and are never printed. Captchas and OTP-by-phone steps go to the human
-through Telegram: the agent sends a screenshot and waits for a reply. It never solves captchas."""
-import json, os, re, sys, time, base64, urllib.request, urllib.parse
+"""Browser agent job. Runs on a GitHub Actions runner and reports to the web app (APP_URL).
+The text model drives Playwright, a vision model can look at screenshots. When a captcha, login code or
+risky step shows up the job hands control to the human, who clicks/types on the live preview.
+This code never solves captchas. Secrets come from env only. The log is public: print no page content."""
+import json, os, re, sys, time, base64, urllib.request, urllib.error
 from playwright.sync_api import sync_playwright
 
 NV = "https://integrate.api.nvidia.com/v1/chat/completions"
 KEY = os.environ["NVIDIA_API_KEY"]
-TEXT_MODEL = os.environ.get("TEXT_MODEL", "nvidia/nemotron-3-ultra-550b-a55b")
-VISION_MODEL = os.environ.get("VISION_MODEL", "meta/llama-3.2-11b-vision-instruct")
-TG = os.environ.get("TELEGRAM_BOT_TOKEN", "")
-CHAT = os.environ.get("TELEGRAM_CHAT_ID", "")
-GH_TOKEN = os.environ.get("GH_TOKEN", "")
-REPO = os.environ.get("GITHUB_REPOSITORY", "")
-RUN_ID = os.environ.get("GITHUB_RUN_ID", "local")
-MAX_STEPS = int(os.environ.get("MAX_STEPS", "30"))
-ASK_TIMEOUT = int(os.environ.get("ASK_TIMEOUT_MIN", "20")) * 60
-# SITE_SECRETS: JSON like {"mysite_user":"...","mysite_pass":"..."}; the model only sees the key names.
-SECRETS = json.loads(os.environ.get("SITE_SECRETS", "{}") or "{}")
+TEXT_MODEL = os.environ.get("TEXT_MODEL") or "nvidia/nemotron-3-ultra-550b-a55b"
+VISION_MODEL = os.environ.get("VISION_MODEL") or "nvidia/nemotron-3.5-super-vl-120b-a12b"
+APP = os.environ["APP_URL"].rstrip("/")
+JOB_ID = os.environ["JOB_ID"]
+JOB_SECRET = os.environ["JOB_SECRET"]
+MAX_STEPS = int(os.environ.get("MAX_STEPS", "40"))
+HUMAN_TIMEOUT = int(os.environ.get("HUMAN_TIMEOUT_MIN", "30")) * 60
+SECRETS = json.loads(os.environ.get("SITE_SECRETS") or "{}")  # model only sees the key names
 
 
-def http(url, data=None, headers=None, method=None):
-    req = urllib.request.Request(url, data=data, headers=headers or {}, method=method)
-    with urllib.request.urlopen(req, timeout=120) as r:
-        return json.loads(r.read() or b"{}")
+def http(url, data=None, headers=None, timeout=120):
+    req = urllib.request.Request(url, data=data, headers=headers or {})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        b = r.read()
+        return json.loads(b) if b else {}
 
 
 def llm(messages, model):
-    body = json.dumps({"model": model, "messages": messages, "temperature": 0.2, "max_tokens": 1024}).encode()
+    body = json.dumps({"model": model, "messages": messages, "temperature": 0.2, "max_tokens": 4096}).encode()
     out = http(NV, body, {"Authorization": "Bearer " + KEY, "Content-Type": "application/json"})
-    return out["choices"][0]["message"]["content"]
+    return out["choices"][0]["message"].get("content") or ""
 
 
-def tg(method, **kw):
-    if not TG:
-        return {}
-    return http(f"https://api.telegram.org/bot{TG}/{method}", json.dumps(kw).encode(), {"Content-Type": "application/json"})
+def post(kind, text="", image=None):
+    d = {"kind": kind, "text": text[:3000]}
+    if image:
+        d["image"] = base64.b64encode(image).decode()
+    try:
+        http(f"{APP}/job/{JOB_ID}/event", json.dumps(d).encode(),
+             {"Authorization": "Bearer " + JOB_SECRET, "Content-Type": "application/json"}, 30)
+    except Exception:
+        pass
 
 
-def tg_photo(png, caption):
-    if not TG:
-        return
-    b = "----b" + str(int(time.time()))
-    parts = []
-    for k, v in (("chat_id", CHAT), ("caption", caption[:900])):
-        parts.append(f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode())
-    parts.append(f'--{b}\r\nContent-Disposition: form-data; name="photo"; filename="s.png"\r\nContent-Type: image/png\r\n\r\n'.encode() + png + b"\r\n")
-    parts.append(f"--{b}--\r\n".encode())
-    http(f"https://api.telegram.org/bot{TG}/sendPhoto", b"".join(parts), {"Content-Type": "multipart/form-data; boundary=" + b})
+def commands():
+    try:
+        return http(f"{APP}/job/{JOB_ID}/commands", headers={"Authorization": "Bearer " + JOB_SECRET}, timeout=20).get("commands", [])
+    except Exception:
+        return []
 
 
-def gh(path, data=None, method=None):
-    return http("https://api.github.com/repos/" + REPO + path, json.dumps(data).encode() if data is not None else None,
-                {"Authorization": "Bearer " + GH_TOKEN, "Accept": "application/vnd.github+json"}, method)
+def shot(page):
+    img = page.screenshot(type="jpeg", quality=55)
+    post("shot", image=img)
+    return img
 
 
-def ask_human(page, question):
-    """Send a screenshot + question to Telegram, wait for the bot to store the reply in repo variable REPLY_<run>."""
-    tg_photo(page.screenshot(), f"[run {RUN_ID}] {question}\nReply to this chat in one message.")
-    name = "REPLY_" + RUN_ID
-    end = time.time() + ASK_TIMEOUT
+def apply_manual(page, c):
+    t = c.get("type")
+    if t == "click": page.mouse.click(float(c["x"]), float(c["y"]))
+    elif t == "type": page.keyboard.type(c.get("text", ""))
+    elif t == "key": page.keyboard.press(c.get("key", "Enter"))
+    elif t == "scroll": page.mouse.wheel(0, float(c.get("dy", 400)))
+    elif t == "goto": page.goto(c["url"], timeout=45000)
+
+
+def human_mode(page, why):
+    """Hand control to the human until they press Continue (or Stop). Returns their note."""
+    post("ask", why)
+    end = time.time() + HUMAN_TIMEOUT
     while time.time() < end:
-        time.sleep(10)
-        try:
-            v = gh("/actions/variables/" + name)
-            try:
-                gh("/actions/variables/" + name, method="DELETE")
-            except Exception:
-                pass
-            return v.get("value", "")
-        except Exception:
-            continue
+        for c in commands():
+            if c.get("type") == "resume":
+                post("status", "Continuing"); shot(page); return c.get("text", "")
+            if c.get("type") == "stop":
+                raise SystemExit("stopped")
+            try: apply_manual(page, c)
+            except Exception: pass
+        shot(page); time.sleep(1.2)
     return "TIMEOUT: human did not answer"
 
 
@@ -88,28 +94,38 @@ def snapshot(page):
 
 SYSTEM = """You control a web browser to finish the user's task. Reply with ONE JSON object only, no prose.
 Actions: {"a":"goto","url":"..."} {"a":"click","id":N} {"a":"type","id":N,"text":"..."}
-{"a":"secret","id":N,"key":"NAME"} (types a stored secret, you never see it; available keys: %s)
-{"a":"press","key":"Enter"} {"a":"look","q":"what to check in the screenshot"} (vision model answers)
-{"a":"ask","q":"question for the human"} (use for captchas, SMS/phone codes, anything you must not do alone)
+{"a":"secret","id":N,"key":"NAME"} (types a stored secret; you never see it; keys: %s)
+{"a":"press","key":"Enter"} {"a":"look","q":"what to check in the screenshot"} (a vision model answers)
+{"a":"ask","q":"why you need the human"} (captchas, SMS/email codes you cannot read, anything blocked)
+{"a":"confirm","q":"what you are about to do"} (REQUIRED before payments, posting, deleting, changing account settings, sending messages)
 {"a":"done","result":"final answer for the user"}
 Never try to solve captchas: use ask. Never invent data. Keep the final result short."""
 
 
-def main(task):
-    hist = [{"role": "system", "content": SYSTEM % list(SECRETS.keys())}, {"role": "user", "content": "TASK: " + task}]
+def main(task, history):
+    hist = [{"role": "system", "content": SYSTEM % list(SECRETS.keys())}]
+    if history:
+        hist.append({"role": "user", "content": "Earlier chat (context only): " + history[-3000:]})
+    hist.append({"role": "user", "content": "TASK: " + task})
     with sync_playwright() as p:
         b = p.chromium.launch()
         page = b.new_context(viewport={"width": 1280, "height": 800}).new_page()
+        post("status", "Browser started")
         for step in range(MAX_STEPS):
-            hist2 = hist + [{"role": "user", "content": snapshot(page)}]
-            raw = llm(hist2, TEXT_MODEL)
+            for c in commands():
+                if c.get("type") == "stop":
+                    post("answer", "Stopped."); return
+                if c.get("type") == "pause":
+                    hist.append({"role": "user", "content": "HUMAN did something: " + human_mode(page, "You paused the task. Control the page, then press Continue.")})
+            raw = llm(hist + [{"role": "user", "content": snapshot(page)}], TEXT_MODEL)
             m = re.search(r"\{.*\}", raw, re.S)
             try:
                 act = json.loads(m.group(0))
             except Exception:
                 hist.append({"role": "user", "content": "Invalid JSON. Reply with one JSON action."}); continue
             hist.append({"role": "assistant", "content": json.dumps(act)})
-            a = act.get("a"); note = ""
+            a = act.get("a")
+            post("status", f"Step {step + 1}: {a} " + str(act.get("url") or act.get("q") or act.get("key") or ""))
             try:
                 if a == "goto": page.goto(act["url"], timeout=45000)
                 elif a == "click": page.click(f'[data-ag="{act["id"]}"]', timeout=10000)
@@ -117,21 +133,25 @@ def main(task):
                 elif a == "secret": page.fill(f'[data-ag="{act["id"]}"]', SECRETS[act["key"]], timeout=10000)
                 elif a == "press": page.keyboard.press(act["key"])
                 elif a == "look":
-                    img = base64.b64encode(page.screenshot()).decode()
-                    note = llm([{"role": "user", "content": [{"type": "text", "text": act["q"]},
-                        {"type": "image_url", "image_url": {"url": "data:image/png;base64," + img}}]}], VISION_MODEL)
-                    hist.append({"role": "user", "content": "VISION: " + note})
+                    img = base64.b64encode(page.screenshot(type="jpeg", quality=60)).decode()
+                    hist.append({"role": "user", "content": "VISION: " + llm([{"role": "user", "content": [
+                        {"type": "text", "text": act["q"]},
+                        {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + img}}]}], VISION_MODEL)})
                 elif a == "ask":
-                    hist.append({"role": "user", "content": "HUMAN: " + ask_human(page, act["q"])})
+                    hist.append({"role": "user", "content": "HUMAN: " + human_mode(page, act.get("q", "Need your help"))})
+                elif a == "confirm":
+                    hist.append({"role": "user", "content": "HUMAN ANSWER (yes means proceed): " + human_mode(page, "CONFIRM: " + act.get("q", "") + "  Type yes or no in the note box, then press Continue.")})
                 elif a == "done":
-                    res = act.get("result", "")
-                    tg("sendMessage", chat_id=CHAT, text=f"[run {RUN_ID}] {res}"[:4000]); print("done"); return
+                    shot(page); post("answer", act.get("result", "")); return
+            except SystemExit:
+                post("answer", "Stopped."); return
             except Exception as e:
                 hist.append({"role": "user", "content": "ACTION ERROR: " + str(e)[:200]})
-            page.wait_for_timeout(1200)
-            print("step", step, a)  # never print page content or secrets: this log is public
-        tg("sendMessage", chat_id=CHAT, text=f"[run {RUN_ID}] stopped after {MAX_STEPS} steps without finishing.")
+            page.wait_for_timeout(1000)
+            shot(page)
+            print("step", step, a)  # public log: nothing else
+        post("answer", f"Stopped after {MAX_STEPS} steps without finishing.")
 
 
 if __name__ == "__main__":
-    main(" ".join(sys.argv[1:]) or open("tasks/daily_vacancies.txt").read())
+    main(os.environ.get("TASK", ""), os.environ.get("HISTORY", ""))

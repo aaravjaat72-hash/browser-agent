@@ -1,4 +1,4 @@
 # browser-agent
-Telegram -> GitHub Actions -> Playwright browser agent using NVIDIA models. Public repo: put NO secrets or cookies in files.
-Secrets (Settings > Secrets and variables > Actions): NVIDIA_API_KEY, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, SITE_SECRETS (JSON), AGENT_GH_TOKEN.
-Variable: VISION_MODEL (optional). The bot in bot/ runs on an always-on host. Captchas are never solved by code: the agent asks the human on Telegram.
+GitHub Actions browser agent (Playwright + NVIDIA models) controlled from a private web chat app.
+Public repo: no secrets or cookies in files. Actions secrets: NVIDIA_API_KEY, APP_URL, JOB_SECRET, SITE_SECRETS (JSON).
+Captchas are never solved by code: the job pauses and the human acts on the live preview.

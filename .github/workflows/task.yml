@@ -2,28 +2,29 @@ name: browser-task
 on:
   workflow_dispatch:
     inputs:
-      task:
-        description: "What the browser agent should do"
-        required: true
-concurrency: browser-agent
+      job_id: { description: "job id from the web app", required: true }
+      task: { description: "task", required: true }
+      history: { description: "recent chat", required: false, default: "" }
+run-name: "job ${{ inputs.job_id }}"
 permissions:
   contents: read
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
-        with: { python-version: "3.12" }
+        with: { python-version: "3.12", cache: pip }
       - run: pip install playwright && python -m playwright install --with-deps chromium
       - name: Run agent
         env:
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          APP_URL: ${{ secrets.APP_URL }}
+          JOB_SECRET: ${{ secrets.JOB_SECRET }}
           SITE_SECRETS: ${{ secrets.SITE_SECRETS }}
-          GH_TOKEN: ${{ secrets.AGENT_GH_TOKEN }}
           VISION_MODEL: ${{ vars.VISION_MODEL }}
+          JOB_ID: ${{ inputs.job_id }}
           TASK: ${{ inputs.task }}
-        run: python agent/run.py "$TASK"
+          HISTORY: ${{ inputs.history }}
+        run: python agent/run.py
