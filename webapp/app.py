@@ -24,7 +24,7 @@ app.wsgi_app = Prefix(app.wsgi_app)
 app.secret_key = CFG["session_secret"]
 OPEN = os.environ.get("OPEN_MODE", "") == "1"
 DAY = {"d": None, "n": 0}
-TASK_CAP = int(os.environ.get("OPEN_TASK_CAP", "20")) if OPEN else int(os.environ.get("TASK_CAP", "100"))
+TASK_CAP = int(os.environ.get("OPEN_TASK_CAP", "100")) if OPEN else int(os.environ.get("TASK_CAP", "100"))
 app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax", SESSION_COOKIE_SECURE=True,
                   MAX_CONTENT_LENGTH=12_000_000, PERMANENT_SESSION_LIFETIME=90 * 24 * 3600)
 LOCK = threading.Lock()
@@ -67,8 +67,8 @@ def skill_command(text):
     m = re.match(r"(?i)^skill\s+add\s+([\w][\w -]{0,38}?)\s*[:\-]\s*(.+)$", t, re.S)
     if m:
         name, ins = m.group(1).strip().lower(), m.group(2).strip()[:800]
-        if len(load_skills()) >= 20 and not any(s["name"] == name for s in load_skills()):
-            return "Skill limit full hai (20). Pehle koi purani skill delete karo: 'skill delete <naam>'."
+        if len(load_skills()) >= 50 and not any(s["name"] == name for s in load_skills()):
+            return "Skill limit full hai (50). Pehle koi purani skill delete karo: 'skill delete <naam>'."
         DB.execute("INSERT INTO skills(name, instructions, enabled) VALUES(?,?,1) "
                    "ON CONFLICT(name) DO UPDATE SET instructions=excluded.instructions, enabled=1", (name, ins))
         DB.commit()
@@ -101,9 +101,23 @@ def skill_command(text):
     return None
 
 
+ADMIN_SHA = os.environ.get("ADMIN_KEY_SHA", "")  # sha256 hex of Max's owner key; unset = owner mode off
+
+
+def is_admin():
+    """Owner link: ?key=... or the nova_admin cookie. Only on when ADMIN_KEY_SHA is set server-side."""
+    if not ADMIN_SHA:
+        return False
+    try:
+        k = request.args.get("key", "") or request.cookies.get("nova_admin", "")
+    except Exception:
+        return False
+    return bool(k) and hmac.compare_digest(hashlib.sha256(k.encode()).hexdigest(), ADMIN_SHA)
+
+
 def gh_token():
-    if OPEN:
-        return ""  # open mode never uses a stored GitHub token
+    if OPEN and not is_admin():
+        return ""  # open mode without the owner key never uses a stored GitHub token
     for t in load_tokens():
         if t.get("service") == "github":
             return t.get("token") or ""
@@ -141,8 +155,8 @@ def gh_confirm(kind, payload, describe):
 
 
 def gh_create_repo_tool(inp):
-    if OPEN:
-        return "GitHub write tools open mode mein band hain (security). Ye sirf login-gated mode mein chalenge."
+    if OPEN and not is_admin():
+        return "GitHub write tools open mode mein band hain (security). Owner key ke bina nahi chalenge."
     parts = [p.strip() for p in inp.split("|")]
     name = re.sub(r"[^A-Za-z0-9._-]", "-", parts[0])[:80] if parts and parts[0] else ""
     if not name:
@@ -159,8 +173,8 @@ def gh_create_repo_tool(inp):
 
 
 def gh_write_file_tool(inp):
-    if OPEN:
-        return "GitHub write tools open mode mein band hain (security). Ye sirf login-gated mode mein chalenge."
+    if OPEN and not is_admin():
+        return "GitHub write tools open mode mein band hain (security). Owner key ke bina nahi chalenge."
     parts = [p.strip() for p in inp.split(" | ")]
     if len(parts) < 3:
         return "input format: <owner>/<repo> | <file-path> | <file ka poora content>"
@@ -266,9 +280,9 @@ def skill_import(url):
         name = (nm.group(1).strip("/").split("/")[-1] if nm and nm.group(1) else "imported-skill").lower()
     name = re.sub(r"[^\w -]", "", name)[:40].strip().lower() or "imported-skill"
     ins = ((desc + "\n") if desc else "") + body.strip()
-    ins = ins[:3000]
-    if len(load_skills()) >= 20 and not any(s["name"] == name for s in load_skills()):
-        return "Skill limit full hai (20). Pehle koi purani skill delete karo."
+    ins = ins[:5000]
+    if len(load_skills()) >= 50 and not any(s["name"] == name for s in load_skills()):
+        return "Skill limit full hai (50). Pehle koi purani skill delete karo."
     DB.execute("INSERT INTO skills(name, instructions, enabled) VALUES(?,?,1) "
                "ON CONFLICT(name) DO UPDATE SET instructions=excluded.instructions, enabled=1", (name, ins))
     DB.commit()
@@ -384,8 +398,8 @@ def tempmail_create_tool(inp):
     if st.get("address"):
         return ("Inbox pehle se hai: %s - 'tempmail_list' se mails dekho. Naya chahiye to kal ya pehle wala use karo."
                 % st["address"])
-    if st.get("creates", 0) >= 3:
-        return "Aaj ke 3 temp inbox ho gaye (cap). Kal phir try karo."
+    if st.get("creates", 0) >= 30:
+        return "Aaj ke 30 temp inbox ho gaye (cap). Kal phir try karo."
     dom = tm_req("/domains")["hydra:member"][0]["domain"]
     local = ("nova" + uuid.uuid4().hex[:10])[:20]
     addr = local + "@" + dom
@@ -1314,6 +1328,16 @@ def pdf_file(pid):
     path = os.path.join(PDF_DIR, pid + ".pdf")
     if not os.path.exists(path): abort(404)
     return Response(open(path, "rb").read(), mimetype="application/pdf")
+
+
+@app.route("/key")
+def owner_key():
+    if not ADMIN_SHA or not is_admin():
+        abort(404)
+    r = rel("")
+    r.set_cookie("nova_admin", request.args.get("key", ""), max_age=90 * 24 * 3600,
+                 httponly=True, samesite="Lax", secure=True)
+    return r
 
 
 @app.route("/healthz")
