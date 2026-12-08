@@ -1,0 +1,27 @@
+name: Nova watchdog
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Health check
+        id: health
+        run: |
+          code=$(curl -s -o /dev/null -w '%{http_code}' -m 20 https://dyo1v31v-python-browser-agent.apps-2.websson.cloud/healthz || echo 000)
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "healthz returned $code"
+      - name: Restart via SSH
+        if: steps.health.outputs.code != '200'
+        run: |
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "${{ secrets.SSH_KEY }}" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 -p 2222 dyo1v31v@dyo1v31v-python-browser-agent.apps-2.websson.cloud 'sh ~/start-nova.sh'
+          sleep 12
+          code=$(curl -s -o /dev/null -w '%{http_code}' -m 20 https://dyo1v31v-python-browser-agent.apps-2.websson.cloud/healthz || echo 000)
+          echo "after restart healthz returned $code"
+          test "$code" = "200"
