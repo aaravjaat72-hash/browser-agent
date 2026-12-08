@@ -1,1 +1,3 @@
 webapp/config.json
+webapp/creds.json
+webapp/memory.db

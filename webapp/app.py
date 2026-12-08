@@ -1,6 +1,6 @@
 """Private web chat for the browser agent. Login protected. Relays tasks to GitHub Actions and shows the live preview.
 Config comes from config.json (not committed): user, pw_hash (scrypt, "salt$hash" hex), session_secret, job_secret, gh_token, repo."""
-import os, json, time, uuid, hmac, hashlib, secrets, threading, urllib.request, urllib.parse
+import os, re, json, time, uuid, hmac, hashlib, secrets, sqlite3, threading, urllib.request, urllib.parse
 from flask import Flask, request, jsonify, session, redirect, render_template, Response, abort, url_for
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -49,6 +49,36 @@ def save_creds(items):
         f.write(data)
 
 STATE = {"messages": [], "job": None, "shot": None, "shot_n": 0, "shot_id": 0, "shots": {}, "ask": None, "cmds": [], "status": "idle", "n": 0}
+
+DB = sqlite3.connect(os.path.join(HERE, "memory.db"), check_same_thread=False)
+DB.execute("CREATE TABLE IF NOT EXISTS messages(i INTEGER PRIMARY KEY, role TEXT, text TEXT, shot INTEGER, t INTEGER)")
+DB.execute("CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT)")
+
+
+def get_meta(k, default=""):
+    r = DB.execute("SELECT v FROM meta WHERE k=?", (k,)).fetchone()
+    return r[0] if r else default
+
+
+def set_meta(k, v):
+    DB.execute("INSERT INTO meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (k, v))
+    DB.commit()
+
+
+def load_state():
+    try:
+        rows = DB.execute("SELECT i,role,text,shot,t FROM messages ORDER BY i DESC LIMIT 200").fetchall()
+        rows.reverse()
+        for i, role, text, shot, t in rows:
+            m = {"i": i, "role": role, "text": text, "t": t}
+            if shot: m["shot"] = shot
+            STATE["messages"].append(m)
+        if rows: STATE["n"] = rows[-1][0]
+    except Exception:
+        pass
+
+
+load_state()
 FAILS = {}
 
 
@@ -86,6 +116,13 @@ def add(role, text, shot=None):
         if shot: m["shot"] = shot
         STATE["messages"].append(m)
         STATE["messages"] = STATE["messages"][-200:]
+        try:
+            DB.execute("INSERT INTO messages(i,role,text,shot,t) VALUES(?,?,?,?,?)",
+                       (m["i"], role, text[:6000], shot, m["t"]))
+            DB.execute("DELETE FROM messages WHERE i < ?", (STATE["n"] - 500,))
+            DB.commit()
+        except Exception:
+            pass
 
 
 @app.after_request
@@ -173,14 +210,59 @@ SYSTEM = ("You are the built-in assistant of Max's private browser-agent web app
           "credentials already agreed in this chat). Never invent credentials. Anything else you say goes before "
           "that line. If nothing should run yet, no TASK line, just reply. Rules for tasks: the agent never solves "
           "captchas (it asks Max through the app), and it must ask Max before payments, posting, deleting or "
-          "messaging on real sites. Keep replies short. Always reply in the same language Max used in his last message "
-          "(Hinglish if he writes Hinglish). Give ONE answer only: never repeat the answer or add a translation in a second language. "
+          "messaging on real sites. Keep replies short. Language rules: default reply language is Hinglish (romanized Hindi). If Max writes English, switch to English; "
+          "if he writes Hindi/Hinglish, reply in Hinglish/Hindi and keep that language for the whole conversation. Give ONE answer only: never repeat the answer or add a translation in a second language. "
           "You CAN act on the web through tasks: a request for a screenshot or anything on a site (\"screenshot bhej do\", \"ss do\", \"open this site\") "
           "is a clear task command, so emit the TASK line right away (for a screenshot: go to the site and take a screenshot of the page). "
           "Screenshots are shown to Max in the chat automatically when the task finishes. Never say you cannot take actions or that Max must "
           "use his own browser. When the request is clear, never reply with a menu of options: just run it. "
           "If Max asks you to create, draw or generate a picture or image (not a screenshot of a site), put the image description on ONE line "
           "starting with \"IMAGE: \" (write a detailed English prompt for the picture). It is generated and shown in the chat automatically. Anything you say goes before that line. Use TASK for doing things on websites and IMAGE for creating pictures.")
+
+
+HINDI_WORDS = set(("ka ki ke hai hain ho karo karna bhej bhejo batao bata bhai mera meri mere mujhe mujhko tum tu "
+                   "kya nahi nhi haan ji abhi kal aaj kuch chahiye banao dikhao dikha do na yaar accha theek thik "
+                   "samajh raha rahi rahe jao jaao lo le de dena dena kholo khol band kitna kitne kitni kab kahan "
+                   "kaise kyun kyu aur ya phir wala wali wale sab bas bilkul bahut thoda thodi apna apni apne iska "
+                   "iski iske uska uski isme usme yeh ye woh wo kaisa kaisi liye liye hua hui gaya gayi raha").split())
+
+
+def detect_lang(text):
+    if any('\u0900' <= ch <= '\u097F' for ch in text):
+        return "hinglish"
+    words = re.findall(r"[a-zA-Z]+", text.lower())
+    if len(words) < 2:
+        return None
+    hindi = sum(1 for w in words if w in HINDI_WORDS)
+    return "hinglish" if hindi >= max(1, len(words) // 4) else "english"
+
+
+def nv_chat(messages, max_tokens=800, temperature=0.4):
+    body = json.dumps({"model": TEXT_MODEL, "messages": messages, "max_tokens": max_tokens,
+                       "temperature": temperature}).encode()
+    req = urllib.request.Request("https://integrate.api.nvidia.com/v1/chat/completions", body,
+                                 {"Authorization": "Bearer " + CFG["nvidia_key"], "Content-Type": "application/json"}, method="POST")
+    return json.loads(urllib.request.urlopen(req, timeout=90).read())["choices"][0]["message"]["content"]
+
+
+def update_memory():
+    """Compress durable facts about Max from recent chat into meta['memory']."""
+    with LOCK:
+        msgs = [(m["role"], m["text"]) for m in STATE["messages"] if m["role"] in ("user", "agent")][-30:]
+    convo = "\n".join(("Max" if r == "user" else "Nova") + ": " + t[:300] for r, t in msgs)
+    prev = get_meta("memory") or "(nothing yet)"
+    prompt = [{"role": "system", "content":
+               "You maintain the memory of a personal assistant about its user Max. Given the previous memory and a "
+               "recent conversation, output the UPDATED memory: at most 12 short bullets of durable facts about Max "
+               "(his preferences, accounts, projects, people, standing instructions, things he asked to remember). "
+               "Drop facts he asked to forget. No one-off requests, no small talk, no secrets. Bullets only, English."},
+              {"role": "user", "content": "PREVIOUS MEMORY:\n" + prev + "\n\nRECENT CONVERSATION:\n" + convo[-5000:]}]
+    try:
+        out = nv_chat(prompt, max_tokens=500).strip()
+        if out and "none" != out.lower()[:4]:
+            set_meta("memory", out[:2500])
+    except Exception:
+        pass
 
 
 def llm_chat():
@@ -191,11 +273,12 @@ def llm_chat():
     with LOCK:
         msgs = [{"role": "user" if m["role"] == "user" else "assistant", "content": m["text"][:2000]}
                 for m in STATE["messages"] if m["role"] in ("user", "agent")][-40:]
-    body = json.dumps({"model": TEXT_MODEL, "messages": [{"role": "system", "content": SYSTEM + saved}] + msgs,
-                       "max_tokens": 800, "temperature": 0.4}).encode()
-    req = urllib.request.Request("https://integrate.api.nvidia.com/v1/chat/completions", body,
-                                 {"Authorization": "Bearer " + CFG["nvidia_key"], "Content-Type": "application/json"}, method="POST")
-    return json.loads(urllib.request.urlopen(req, timeout=90).read())["choices"][0]["message"]["content"]
+    lang = get_meta("lang") or "hinglish"
+    lang_line = ("\nMax's language for this conversation is Hinglish (romanized Hindi): reply in Hinglish." if lang == "hinglish"
+                 else "\nMax's language for this conversation is English: reply in English.")
+    mem = get_meta("memory")
+    mem_line = "\nThings you remember about Max from earlier conversations:\n" + mem if mem else ""
+    return nv_chat([{"role": "system", "content": SYSTEM + saved + lang_line + mem_line}] + msgs)
 
 
 def handle(text):
@@ -306,7 +389,29 @@ def send():
     if not csrf_ok(): abort(403)
     text = (request.json or {}).get("text", "").strip()
     if not text: return jsonify(error="empty"), 400
+    low = text.lower()
+    if ("memory" in low or "yaad" in low) and any(w in low for w in ("clear", "delete", "reset", "bhool", "mita", "hata", "saaf")):
+        with LOCK:
+            STATE["messages"] = []
+        try:
+            DB.execute("DELETE FROM messages"); DB.execute("DELETE FROM meta WHERE k IN ('memory','since_mem')"); DB.commit()
+        except Exception:
+            pass
+        add("agent", "Theek hai, saari yaadein aur chat history clear kar di. Page ek baar reload kar lo.")
+        return jsonify(ok=True)
+    lang = detect_lang(text)
+    if lang:
+        try: set_meta("lang", lang)
+        except Exception: pass
     add("user", text)
+    try:
+        n = int(get_meta("since_mem", "0") or 0) + 1
+        set_meta("since_mem", str(n))
+        if n >= 6:
+            set_meta("since_mem", "0")
+            threading.Thread(target=update_memory, daemon=True).start()
+    except Exception:
+        pass
     with LOCK:
         asking = STATE["status"] == "asking"
     if asking:
