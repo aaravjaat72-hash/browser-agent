@@ -23,7 +23,7 @@ class Prefix:
 app.wsgi_app = Prefix(app.wsgi_app)
 app.secret_key = CFG["session_secret"]
 app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax", SESSION_COOKIE_SECURE=True,
-                  MAX_CONTENT_LENGTH=2_000_000, PERMANENT_SESSION_LIFETIME=7 * 24 * 3600)
+                  MAX_CONTENT_LENGTH=2_000_000, PERMANENT_SESSION_LIFETIME=90 * 24 * 3600)
 LOCK = threading.Lock()
 STATE = {"messages": [], "job": None, "shot": None, "shot_n": 0, "ask": None, "cmds": [], "status": "idle", "n": 0}
 FAILS = {}
@@ -92,8 +92,22 @@ def logout():
 
 
 @app.route("/")
-@need_login
 def index():
+    key = request.args.get("key")
+    if key is not None:
+        ip = request.headers.get("X-Forwarded-For", request.remote_addr or "").split(",")[0].strip()
+        now = time.time()
+        FAILS[ip] = [t for t in FAILS.get(ip, []) if now - t < 600]
+        if len(FAILS[ip]) >= 5:
+            return render_template("login.html", err="Too many tries. Wait 10 minutes."), 429
+        ok = bool(CFG.get("magic_sha")) and hmac.compare_digest(hashlib.sha256(key.encode()).hexdigest(), CFG["magic_sha"])
+        if ok:
+            session.clear(); session.permanent = True; session["ok"] = True; session["csrf"] = secrets.token_hex(16)
+            return rel("./")
+        FAILS[ip].append(now); time.sleep(1)
+        return rel("login")
+    if not authed():
+        return rel("login")
     return render_template("index.html", csrf=session["csrf"])
 
 
