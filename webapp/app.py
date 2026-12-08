@@ -605,12 +605,40 @@ def detect_lang(text):
 VISION_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
 
 
+GROQ_MODEL = "openai/gpt-oss-120b"
+LAST_PROVIDER = {"name": "nvidia"}
+
+
+def groq_token():
+    for t in load_tokens():
+        if t.get("service") == "groq":
+            return t.get("token") or ""
+    return ""
+
+
+def groq_chat(messages, max_tokens=800, temperature=0.4):
+    body = json.dumps({"model": GROQ_MODEL, "messages": messages, "max_tokens": max_tokens,
+                       "temperature": temperature}).encode()
+    req = urllib.request.Request("https://api.groq.com/openai/v1/chat/completions", body,
+                                 {"Authorization": "Bearer " + groq_token(), "Content-Type": "application/json"}, method="POST")
+    return json.loads(urllib.request.urlopen(req, timeout=60).read())["choices"][0]["message"]["content"]
+
+
 def nv_chat(messages, max_tokens=800, temperature=0.4, model=None):
     body = json.dumps({"model": model or chat_model(), "messages": messages, "max_tokens": max_tokens,
                        "temperature": temperature}).encode()
     req = urllib.request.Request("https://integrate.api.nvidia.com/v1/chat/completions", body,
                                  {"Authorization": "Bearer " + CFG["nvidia_key"], "Content-Type": "application/json"}, method="POST")
-    return json.loads(urllib.request.urlopen(req, timeout=150).read())["choices"][0]["message"]["content"]
+    try:
+        out = json.loads(urllib.request.urlopen(req, timeout=150).read())["choices"][0]["message"]["content"]
+        LAST_PROVIDER["name"] = "nvidia"
+        return out
+    except Exception:
+        if groq_token():
+            out = groq_chat(messages, max_tokens=max_tokens, temperature=temperature)
+            LAST_PROVIDER["name"] = "groq"
+            return out
+        raise
 
 
 def update_memory():
