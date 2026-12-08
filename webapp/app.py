@@ -1416,7 +1416,7 @@ def push_subscribe():
     if os.path.exists(PUSH_PATH):
         return jsonify(ok=False, err="linked"), 403  # first subscriber is the owner device
     sub = {"endpoint": d["endpoint"][:500], "keys": {"p256dh": str(d["keys"].get("p256dh", ""))[:200], "auth": str(d["keys"].get("auth", ""))[:100]},
-           "base": request.host_url.rstrip("/")}
+           "base": request.host_url.rstrip("/").replace("http://", "https://", 1)}
     if not sub["keys"]["p256dh"] or not sub["keys"]["auth"]: abort(400)
     json.dump(sub, open(PUSH_PATH, "w"))
     try: os.chmod(PUSH_PATH, 0o600)
