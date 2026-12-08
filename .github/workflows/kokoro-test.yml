@@ -18,7 +18,7 @@ jobs:
           python-version: "3.12"
       - name: python deps
         run: pip install -q "kokoro>=0.9.2" soundfile edge-tts
-      - name: generate kokoro
+      - name: generate kokoro (all 4 Hindi voices)
         run: |
           python3 - <<'PYEOF'
           import os
@@ -27,22 +27,17 @@ jobs:
           import numpy as np
           text = os.environ["TT"]
           p = KPipeline(lang_code="h")
-          parts = [a for _, _, a in p(text, voice="hf_alpha")]
-          sf.write("kokoro-hindi.wav", np.concatenate(parts), 24000)
-          print("kokoro done")
+          for voice in ["hf_alpha", "hf_beta", "hm_omega", "hm_psi"]:
+              parts = [a for _, _, a in p(text, voice=voice)]
+              sf.write("kokoro-%s.wav" % voice, np.concatenate(parts), 24000)
+              print("done", voice)
           PYEOF
         env:
           TT: ${{ inputs.text }}
-      - name: generate edge-tts (same text, for A/B)
-        run: edge-tts --voice hi-IN-SwaraNeural --text "$TT" --write-media edge-hindi.mp3
-        env:
-          TT: ${{ inputs.text }}
       - name: mp3
-        run: ffmpeg -y -v error -i kokoro-hindi.wav -codec:a libmp3lame -q:a 4 kokoro-hindi.mp3 && ls -la *.mp3
+        run: for v in hf_alpha hf_beta hm_omega hm_psi; do ffmpeg -y -v error -i kokoro-$v.wav -codec:a libmp3lame -q:a 4 kokoro-$v.mp3; done; ls -la *.mp3
       - uses: actions/upload-artifact@v4
         with:
-          name: tts-ab
-          path: |
-            kokoro-hindi.mp3
-            edge-hindi.mp3
+          name: kokoro-voices
+          path: kokoro-*.mp3
           retention-days: 7
