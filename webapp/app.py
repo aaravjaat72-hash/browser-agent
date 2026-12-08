@@ -1331,12 +1331,12 @@ def settings_del_token():
 
 
 
-SESSIONS_PATH = ROOT / "webapp" / "sessions.json"
+SESSIONS_PATH = os.path.join(HERE, "sessions.json")
 
 def load_sessions():
     try:
-        if not SESSIONS_PATH.exists(): return {"cookies": [], "t": 0}
-        return json.loads(FERNET.decrypt(SESSIONS_PATH.read_bytes()).decode())
+        if not os.path.exists(SESSIONS_PATH): return {"cookies": [], "t": 0}
+        return json.loads(FERNET.decrypt(open(SESSIONS_PATH, "rb").read()).decode())
     except Exception:
         return {"cookies": [], "t": 0}
 
@@ -1347,7 +1347,7 @@ def save_sessions(cookies):
         if not isinstance(c, dict) or not c.get("name"): continue
         keep[(c.get("domain", ""), c.get("path", "/"), c["name"])] = c
     data = {"cookies": list(keep.values()), "t": time.time()}
-    SESSIONS_PATH.write_bytes(FERNET.encrypt(json.dumps(data).encode()))
+    open(SESSIONS_PATH, "wb").write(FERNET.encrypt(json.dumps(data).encode()))
     try: _os.chmod(SESSIONS_PATH, 0o600)
     except Exception: pass
     return len(keep)
