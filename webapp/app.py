@@ -569,7 +569,8 @@ def describe_image(img_bytes, name, caption=""):
     msgs = [{"role": "user", "content": [
         {"type": "text", "text": q},
         {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + b64}}]}]
-    return nv_chat(msgs, max_tokens=400, model=VISION_MODEL).strip()
+    out = nv_chat(msgs, max_tokens=1600, model=VISION_MODEL)
+    return (out or "").strip()
 
 
 @app.route("/api/upload", methods=["POST"])
