@@ -12,15 +12,23 @@ jobs:
         id: health
         run: |
           code=$(curl -s -o /dev/null -w '%{http_code}' -m 20 https://t-fe2kgayc.go.altare.global/healthz || echo 000)
+          wedged=no
+          if [ "$code" = "200" ]; then
+            for i in 1 2; do
+              st=$(curl -s -m 25 "https://t-fe2kgayc.go.altare.global/api/state?since=0" || true)
+              if printf '%s' "$st" | grep -q '"messages"'; then wedged=no; break; else wedged=yes; sleep 20; fi
+            done
+          fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
-          echo "altare healthz returned $code"
+          echo "wedged=$wedged" >> "$GITHUB_OUTPUT"
+          echo "altare healthz=$code wedged=$wedged"
       - name: Restart app + tunnel via SSH (Altare)
-        if: steps.health.outputs.code != '200'
+        if: steps.health.outputs.code != '200' || steps.health.outputs.wedged == 'yes'
         run: |
           mkdir -p ~/.ssh && chmod 700 ~/.ssh
           printf '%s\n' "${{ secrets.SSH_KEY_ALTARE }}" > ~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
-          ssh -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 -p 25362 root@sg-sgp01.altare.global 'sh /root/start-nova.sh; pkill -f "altr tunnel" 2>/dev/null; sleep 1; nohup altr tunnel 8000 >> /root/tunnel.log 2>&1 < /dev/null & sleep 3; tail -2 /root/tunnel.log'
+          ssh -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 -p 25362 root@sg-sgp01.altare.global 'pkill -f "[a]pp.py"; sleep 2; sh /root/start-nova.sh; pkill -f "altr tunnel" 2>/dev/null; sleep 1; nohup altr tunnel 8000 >> /root/tunnel.log 2>&1 < /dev/null & sleep 3; tail -2 /root/tunnel.log'
           sleep 12
           code=$(curl -s -o /dev/null -w '%{http_code}' -m 20 https://t-fe2kgayc.go.altare.global/healthz || echo 000)
           echo "after restart altare healthz returned $code"
