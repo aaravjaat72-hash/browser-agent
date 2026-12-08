@@ -12,7 +12,7 @@ button.p{background:#2f6fed;border:0}
 .user{background:#2f6fed;margin-left:auto}.agent{background:#2c2c2e}.system{color:#9a9a9a;font-size:13px}
 #in{display:flex;gap:6px;padding:8px;background:#1c1c1e}#in input{flex:1}
 </style>
-<header><b>Browser agent</b><span id=st>idle</span><a href="settings" style="color:#eee;text-decoration:none;font-size:20px" title="Settings">&#9881;</a><form method=post action=logout style="margin:0"><button>Log out</button></form></header>
+<header><b>Browser agent</b><span id=st>idle</span>{% if not open_mode %}<a href="settings" style="color:#eee;text-decoration:none;font-size:20px" title="Settings">&#9881;</a>{% endif %}{% if not open_mode %}<form method=post action=logout style="margin:0"><button>Log out</button></form>{% endif %}</header>
 <div id=main>
 <div id=prev style="display:none"><img id=img alt="live preview"></div>
 <div id=bar><span id=why style="width:100%"></span>

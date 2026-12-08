@@ -22,6 +22,9 @@ class Prefix:
 
 app.wsgi_app = Prefix(app.wsgi_app)
 app.secret_key = CFG["session_secret"]
+OPEN = os.environ.get("OPEN_MODE", "") == "1"
+DAY = {"d": None, "n": 0}
+TASK_CAP = 20
 app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax", SESSION_COOKIE_SECURE=True,
                   MAX_CONTENT_LENGTH=2_000_000, PERMANENT_SESSION_LIFETIME=90 * 24 * 3600)
 LOCK = threading.Lock()
@@ -60,7 +63,7 @@ def check_pw(pw):
 
 
 def authed():
-    return session.get("ok") is True
+    return OPEN or session.get("ok") is True
 
 
 def need_login(f):
@@ -73,7 +76,7 @@ def need_login(f):
 
 
 def csrf_ok():
-    return hmac.compare_digest(request.headers.get("X-CSRF", ""), session.get("csrf", "x"))
+    return OPEN or hmac.compare_digest(request.headers.get("X-CSRF", ""), session.get("csrf", "x"))
 
 
 def add(role, text):
@@ -92,6 +95,8 @@ def hdr(r):
 
 @app.route("/login", methods=["GET", "POST"])
 def login():
+    if OPEN:
+        return rel("./")
     ip = request.headers.get("X-Forwarded-For", request.remote_addr or "").split(",")[0].strip()
     now = time.time()
     FAILS[ip] = [t for t in FAILS.get(ip, []) if now - t < 600]
@@ -128,7 +133,7 @@ def index():
         return rel("login")
     if not authed():
         return rel("login")
-    return render_template("index.html", csrf=session["csrf"])
+    return render_template("index.html", csrf=session.get("csrf", "open"), open_mode=OPEN)
 
 
 def dispatch(job_id, task, history):
@@ -182,6 +187,11 @@ def handle(text):
         busy = STATE["job"] and STATE["status"] not in ("idle", "done")
     if busy:
         add("agent", "A browser task is already running. Stop it first, then tell me again."); return
+    today = time.strftime("%Y-%m-%d", time.gmtime(time.time() + 19800))
+    with LOCK:
+        if DAY["d"] != today: DAY.update(d=today, n=0)
+        if DAY["n"] >= TASK_CAP:
+            add("agent", "Aaj ka limit ho gaya (" + str(TASK_CAP) + " tasks/day). Kal phir try karo."); return
     hist = "\n".join(f"{m['role']}: {m['text']}" for m in STATE["messages"] if m["role"] in ("user", "agent"))
     job = uuid.uuid4().hex[:12]
     with LOCK:
@@ -191,20 +201,23 @@ def handle(text):
     except Exception as e:
         with LOCK: STATE["status"] = "idle"
         add("system", "Could not start the job: " + str(e)[:150]); return
+    with LOCK: DAY["n"] += 1
     add("agent", "On it: " + task[:300])
     add("system", "Starting the browser (first start takes 1-2 minutes)...")
 
 
 @app.route("/settings")
-@need_login
 def settings_page():
+    if OPEN: abort(404)
+    if not authed(): return rel("login")
     items = [{"i": i, "site": c["site"], "username": c.get("username", ""), "notes": bool(c.get("notes"))} for i, c in enumerate(load_creds())]
     return render_template("settings.html", csrf=session["csrf"], items=items)
 
 
 @app.route("/settings/add", methods=["POST"])
-@need_login
 def settings_add():
+    if OPEN: abort(404)
+    if not authed(): return rel("login")
     if not hmac.compare_digest(request.form.get("csrf", ""), session.get("csrf", "x")): abort(403)
     site = (request.form.get("site") or "").strip().lower().replace("https://", "").replace("http://", "").split("/")[0]
     user = (request.form.get("username") or "").strip()
@@ -219,8 +232,9 @@ def settings_add():
 
 
 @app.route("/settings/del", methods=["POST"])
-@need_login
 def settings_del():
+    if OPEN: abort(404)
+    if not authed(): return rel("login")
     if not hmac.compare_digest(request.form.get("csrf", ""), session.get("csrf", "x")): abort(403)
     try:
         i = int(request.form.get("i", "-1"))
@@ -234,6 +248,7 @@ def settings_del():
 
 @app.route("/job/<job>/secrets")
 def job_secrets(job):
+    if OPEN: abort(404)
     job_auth(job)
     with LOCK:
         task = STATE.get("task", "")
