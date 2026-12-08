@@ -620,7 +620,8 @@ def groq_chat(messages, max_tokens=800, temperature=0.4):
     body = json.dumps({"model": GROQ_MODEL, "messages": messages, "max_tokens": max_tokens,
                        "temperature": temperature}).encode()
     req = urllib.request.Request("https://api.groq.com/openai/v1/chat/completions", body,
-                                 {"Authorization": "Bearer " + groq_token(), "Content-Type": "application/json"}, method="POST")
+                                 {"Authorization": "Bearer " + groq_token(), "Content-Type": "application/json",
+                                  "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"}, method="POST")
     return json.loads(urllib.request.urlopen(req, timeout=60).read())["choices"][0]["message"]["content"]
 
 
