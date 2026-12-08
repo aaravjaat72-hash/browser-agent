@@ -1,11 +1,26 @@
 """Private web chat for the browser agent. Login protected. Relays tasks to GitHub Actions and shows the live preview.
 Config comes from config.json (not committed): user, pw_hash (scrypt, "salt$hash" hex), session_secret, job_secret, gh_token, repo."""
 import os, json, time, uuid, hmac, hashlib, secrets, threading, urllib.request
-from flask import Flask, request, jsonify, session, redirect, render_template, Response, abort
+from flask import Flask, request, jsonify, session, redirect, render_template, Response, abort, url_for
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CFG = json.load(open(os.environ.get("CONFIG", os.path.join(HERE, "config.json"))))
 app = Flask(__name__)
+
+
+class Prefix:
+    def __init__(self, wsgi):
+        self.wsgi = wsgi
+
+    def __call__(self, environ, start_response):
+        p = environ.get("PATH_INFO", "")
+        if p.startswith("/app"):
+            environ["PATH_INFO"] = p[4:] or "/"
+            environ["SCRIPT_NAME"] = "/app"
+        return self.wsgi(environ, start_response)
+
+
+app.wsgi_app = Prefix(app.wsgi_app)
 app.secret_key = CFG["session_secret"]
 app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax", SESSION_COOKIE_SECURE=True,
                   MAX_CONTENT_LENGTH=2_000_000, PERMANENT_SESSION_LIFETIME=7 * 24 * 3600)
@@ -27,7 +42,7 @@ def authed():
 def need_login(f):
     def w(*a, **k):
         if not authed():
-            return (jsonify(error="login"), 401) if request.path.startswith("/api/") else redirect("/login")
+            return (jsonify(error="login"), 401) if "/api/" in request.path else redirect(url_for("login"))
         return f(*a, **k)
     w.__name__ = f.__name__
     return w
@@ -61,7 +76,7 @@ def login():
             return render_template("login.html", err="Too many tries. Wait 10 minutes."), 429
         if hmac.compare_digest(request.form.get("user", ""), CFG["user"]) and check_pw(request.form.get("password", "")):
             session.clear(); session.permanent = True; session["ok"] = True; session["csrf"] = secrets.token_hex(16)
-            return redirect("/")
+            return redirect(url_for("index"))
         FAILS[ip].append(now); time.sleep(1)
         return render_template("login.html", err="Wrong username or password."), 401
     return render_template("login.html", err="")
@@ -69,7 +84,7 @@ def login():
 
 @app.route("/logout", methods=["POST"])
 def logout():
-    session.clear(); return redirect("/login")
+    session.clear(); return redirect(url_for("login"))
 
 
 @app.route("/")
