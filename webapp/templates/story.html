@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="hi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ story.title }}</title>
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;background:#0b0e14;color:#e8ecf3;font-family:system-ui,-apple-system,sans-serif;display:flex;flex-direction:column;height:100vh}
+  header{padding:10px 14px;font-weight:600;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #wrap{flex:1;display:flex;align-items:center;justify-content:center;min-height:0;padding:0 10px}
+  canvas{height:100%;max-width:100%;aspect-ratio:9/16;border-radius:12px;background:#000;touch-action:manipulation}
+  #bar{display:flex;gap:8px;padding:10px 14px;align-items:center;justify-content:center;flex-wrap:wrap}
+  button{background:#1c2333;color:#e8ecf3;border:1px solid #2d3a55;border-radius:9px;padding:10px 16px;font-size:14px;cursor:pointer}
+  button:active{transform:scale(.96)}
+  #dl{background:#24406e;border-color:#3a5a94}
+  #note{text-align:center;font-size:11px;color:#8b93a7;padding:0 12px 10px}
+</style>
+</head>
+<body>
+<header id="ttl">{{ story.title }}</header>
+<div id="wrap"><canvas id="cv" width="720" height="1280"></canvas></div>
+<div id="bar">
+  <button id="play">&#9654; Play</button>
+  <button id="mute">&#128266; Voice ON</button>
+  <button id="dl">&#11015; Download WebM</button>
+</div>
+<div id="note">Play me Hindi voiceover aata hai. Download (WebM) me video + captions aate hain, voiceover nahi (browser limit).</div>
+<script>
+const STORY = {{ story_json | safe }};
+const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
+const W = 720, H = 1280, SC = STORY.scenes || [];
+document.getElementById('ttl').textContent = STORY.title + '  ·  ' + SC.length + ' scenes';
+
+const imgs = SC.map((s, i) => { const im = new Image(); im.src = s.img; im.onload = () => { if (i === 0) drawFrame(0); }; return im; });
+const starts = []; { let t = 0; for (const s of SC) { starts.push(t); t += (s.seconds || 4); } }
+const TOTAL = starts.length ? starts[starts.length - 1] + (SC[SC.length - 1].seconds || 4) : 0;
+
+let playing = false, base = 0, t0 = 0, cur = -1, muted = false, rec = null, chunks = [];
+const playBtn = document.getElementById('play'), muteBtn = document.getElementById('mute'), dlBtn = document.getElementById('dl');
+
+let voice = null;
+function pickVoice() {
+  if (!('speechSynthesis' in window)) return;
+  const vs = speechSynthesis.getVoices();
+  voice = vs.find(v => /^hi([-_]|$)/i.test(v.lang)) || vs.find(v => /hindi/i.test(v.name)) || null;
+}
+if ('speechSynthesis' in window) { speechSynthesis.onvoiceschanged = pickVoice; pickVoice(); }
+
+function speak(txt) {
+  if (muted || !('speechSynthesis' in window)) return;
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(txt);
+  u.lang = voice ? voice.lang : 'hi-IN';
+  if (voice) u.voice = voice;
+  u.rate = 0.95;
+  speechSynthesis.speak(u);
+}
+
+function drawCover(im, z, panX, alpha) {
+  const iw = im.naturalWidth, ih = im.naturalHeight;
+  if (!iw) return;
+  const sc = Math.max(W / iw, H / ih) * z;
+  const dw = iw * sc, dh = ih * sc;
+  ctx.globalAlpha = alpha;
+  ctx.drawImage(im, (W - dw) / 2 + panX, (H - dh) / 2, dw, dh);
+  ctx.globalAlpha = 1;
+}
+
+function kb(i, p) {
+  const even = (i % 2 === 0);
+  const z = even ? 1.10 + 0.18 * p : 1.28 - 0.18 * p;
+  const panX = (even ? 1 : -1) * (p - 0.5) * 46;
+  return [z, panX];
+}
+
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+function drawCaption(text) {
+  ctx.font = '600 33px system-ui, sans-serif';
+  const maxW = W - 110;
+  const words = String(text || '').split(/\s+/).filter(Boolean);
+  const lines = [];
+  let line = '';
+  for (const w of words) {
+    const t = line ? line + ' ' + w : w;
+    if (ctx.measureText(t).width > maxW && line) { lines.push(line); line = w; } else line = t;
+  }
+  if (line) lines.push(line);
+  const show = lines.slice(0, 3), lh = 44;
+  const bh = show.length * lh + 30, by = H - bh - 88;
+  ctx.fillStyle = 'rgba(0,0,0,.55)';
+  roundRect(40, by, W - 80, bh, 18); ctx.fill();
+  ctx.fillStyle = '#fff';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  show.forEach((l, k) => ctx.fillText(l, W / 2, by + 15 + lh / 2 + k * lh));
+}
+
+function sceneAt(t) {
+  for (let k = 0; k < SC.length; k++) if (t < starts[k] + (SC[k].seconds || 4)) return k;
+  return SC.length - 1;
+}
+
+function drawScene(i, p) {
+  const im = imgs[i];
+  if (!im || !im.complete || !im.naturalWidth) { ctx.fillStyle = '#111'; ctx.fillRect(0, 0, W, H); return; }
+  const fade = 0.15;
+  if (p < fade && i > 0) {
+    const [pz, ppan] = kb(i - 1, 1);
+    drawCover(imgs[i - 1], pz, ppan, 1);
+    const [z, pan] = kb(i, p);
+    drawCover(im, z, pan, p / fade);
+  } else {
+    const [z, pan] = kb(i, p);
+    drawCover(im, z, pan, 1);
+  }
+  const g = ctx.createLinearGradient(0, H - 420, 0, H);
+  g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(0,0,0,.45)');
+  ctx.fillStyle = g; ctx.fillRect(0, H - 420, W, 420);
+  drawCaption(SC[i].caption);
+}
+
+function drawFrame(t) {
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+  if (!SC.length) return;
+  const i = sceneAt(t);
+  const p = Math.min(1, Math.max(0, (t - starts[i]) / (SC[i].seconds || 4)));
+  drawScene(i, p);
+  ctx.fillStyle = 'rgba(255,255,255,.18)'; ctx.fillRect(0, H - 6, W, 6);
+  ctx.fillStyle = '#4f7cff'; ctx.fillRect(0, H - 6, W * Math.min(1, t / TOTAL), 6);
+}
+
+function tick() {
+  if (!playing) return;
+  const t = base + (performance.now() - t0) / 1000;
+  if (t >= TOTAL) { stopPlay(); drawFrame(TOTAL - 0.01); return; }
+  const i = sceneAt(t);
+  if (i !== cur) { cur = i; speak(SC[i].caption); }
+  drawFrame(t);
+  requestAnimationFrame(tick);
+}
+
+function startPlay() {
+  if (playing || !TOTAL) return;
+  if (base >= TOTAL) { base = 0; cur = -1; }
+  playing = true;
+  playBtn.innerHTML = '&#10073;&#10073; Pause';
+  t0 = performance.now();
+  tick();
+}
+
+function stopPlay() {
+  playing = false;
+  base = 0; cur = -1;
+  playBtn.innerHTML = '&#9654; Play';
+  if ('speechSynthesis' in window) speechSynthesis.cancel();
+  if (rec) { const r = rec; rec = null; dlBtn.innerHTML = '&#11015; Download WebM'; try { r.stop(); } catch (e) {} }
+}
+
+playBtn.onclick = () => {
+  if (playing) { base += (performance.now() - t0) / 1000; playing = false; playBtn.innerHTML = '&#9654; Play'; if ('speechSynthesis' in window) speechSynthesis.cancel(); }
+  else startPlay();
+};
+
+muteBtn.onclick = () => {
+  muted = !muted;
+  muteBtn.innerHTML = muted ? '&#128263; Voice OFF' : '&#128266; Voice ON';
+  if (muted && 'speechSynthesis' in window) speechSynthesis.cancel();
+  else if (!muted && playing && cur >= 0) speak(SC[cur].caption);
+};
+
+dlBtn.onclick = () => {
+  if (rec || !TOTAL) return;
+  if ('speechSynthesis' in window) speechSynthesis.cancel();
+  let mr;
+  const stream = cv.captureStream(30);
+  try { mr = new MediaRecorder(stream, { mimeType: 'video/webm;codecs=vp9' }); }
+  catch (e) { try { mr = new MediaRecorder(stream, { mimeType: 'video/webm' }); } catch (e2) { mr = new MediaRecorder(stream); } }
+  chunks = [];
+  mr.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+  mr.onstop = () => {
+    const b = new Blob(chunks, { type: 'video/webm' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(b);
+    a.download = (STORY.title || 'story').replace(/[^\wऀ-ॿ]+/g, '-').replace(/^-+|-+$/g, '') + '.webm';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  };
+  rec = mr;
+  base = 0; cur = -1; playing = true;
+  playBtn.innerHTML = '&#10073;&#10073; Pause';
+  dlBtn.innerHTML = '&#9679; Recording...';
+  mr.start(250);
+  t0 = performance.now();
+  tick();
+};
+
+drawFrame(0);
+</script>
+</body>
+</html>

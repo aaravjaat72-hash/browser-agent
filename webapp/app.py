@@ -699,12 +699,13 @@ def csrf_ok():
     return OPEN or hmac.compare_digest(request.headers.get("X-CSRF", ""), session.get("csrf", "x"))
 
 
-def add(role, text, shot=None, data=None, vid=None):
+def add(role, text, shot=None, data=None, vid=None, story=None):
     with LOCK:
         STATE["n"] += 1
         m = {"i": STATE["n"], "role": role, "text": text, "t": int(time.time())}
         if shot: m["shot"] = shot
         if vid: m["vid"] = vid
+        if story: m["story"] = story
         if data: m["data"] = data
         STATE["messages"].append(m)
         STATE["messages"] = STATE["messages"][-200:]
@@ -814,6 +815,52 @@ def gen_video(prompt):
     return data
 
 
+STORY_CAP = 12
+
+
+def story_usage():
+    today = time.strftime("%Y-%m-%d")
+    if get_meta("story_img_day") != today:
+        set_meta("story_img_day", today)
+        set_meta("story_img_n", "0")
+    return int(get_meta("story_img_n", "0") or 0)
+
+
+def gen_story(spec):
+    out = nv_chat([
+        {"role": "system", "content": (
+            "You write scene plans for short vertical (9:16) animated cartoon story videos for an Indian viewer. "
+            "Output ONLY compact JSON, no markdown fences: {\"title\": str, \"lang\": \"hi\" or \"en\", "
+            "\"scenes\": [{\"caption\": str, \"image\": str, \"seconds\": int}]}. "
+            "8 to 12 scenes with a beginning, middle and end. "
+            "caption: ONE short dramatic line per scene, in Hindi (Devanagari) by default, or English if the user asked for English. "
+            "image: a detailed English image prompt for that scene - vibrant 2D cartoon style, same characters and art style in every scene "
+            "(repeat the character and style descriptions in every prompt so the scenes look consistent), vertical portrait composition, no text in the image. "
+            "seconds: 3 to 6.")},
+        {"role": "user", "content": spec[:1200]}], max_tokens=2800, temperature=0.7)
+    m = re.search(r"\{.*\}", out, re.S)
+    st = json.loads(m.group(0)) if m else {}
+    scenes = [s for s in (st.get("scenes") or []) if isinstance(s, dict) and s.get("caption") and s.get("image")][:STORY_CAP]
+    if len(scenes) < 3:
+        raise ValueError("scene plan nahi ban paya")
+    st["scenes"] = scenes
+    st["title"] = (st.get("title") or "Story")[:80]
+    used = story_usage()
+    sid = uuid.uuid4().hex[:10]
+    d = os.path.join(HERE, "stories", sid)
+    os.makedirs(d, exist_ok=True)
+    for i, s in enumerate(scenes):
+        s["seconds"] = min(8, max(3, int(s.get("seconds") or 4)))
+        img = gen_image(str(s["image"])[:600], enhance=False)
+        with open(os.path.join(d, "%02d.jpg" % i), "wb") as f:
+            f.write(img)
+        s["img"] = "/storyimg/%s/%02d.jpg" % (sid, i)
+    set_meta("story_img_n", str(used + len(scenes)))
+    with open(os.path.join(d, "story.json"), "w") as f:
+        json.dump(st, f)
+    return sid, st, used
+
+
 def enhance_image_prompt(p):
     try:
         out = nv_chat([{"role": "system", "content":
@@ -841,8 +888,8 @@ def cf_creds():
     return "", ""
 
 
-def gen_image(prompt):
-    full = enhance_image_prompt(prompt)[:700]
+def gen_image(prompt, enhance=True):
+    full = (enhance_image_prompt(prompt) if enhance else prompt)[:700]
     tok, acct = cf_creds()
     cf_err = ""
     if tok and acct:
@@ -889,6 +936,8 @@ SYSTEM = ("You are the built-in assistant of Max's private browser-agent web app
           "starting with \"IMAGE: \" (write a detailed English prompt for the picture). It is generated and shown in the chat automatically. Anything you say goes before that line. Use TASK for doing things on websites and IMAGE for creating pictures. "
           "When Max refers to an image he sent or one you made (\"aisa hi ek aur banao\", \"make another like this\"), write the IMAGE prompt from that image's details in the chat so the new image matches its subject and style, keeping any changes he asks for. "
           "If Max asks to create a video or clip, put the video description on ONE line starting with \"VIDEO: \" (detailed English prompt). It is generated and shown in the chat automatically. "
+          "If Max asks for a story video, cartoon kahani or animated story with scenes and captions, put the story request on ONE line starting with \"STORY: \" "
+          "(the topic plus language/length if he specified). It is produced scene by scene and appears as a playable story in the chat automatically. "
           "The word 'obscura' (Obscura engine) in Max's message only chooses which browser engine runs the task: it is still a normal "
           "browser task, so emit the TASK line exactly as usual and do not mention engines to Max. "
           "TOOLS: when answering needs current data from the web or a connected service, put ONE line starting with 'TOOL: ' like "
@@ -1082,7 +1131,7 @@ def handle(text):
             except Exception as e:
                 reply = "Tool chalane me dikkat aayi (" + str(e)[:80] + "). Seedha jawab deta hoon: " + reply.replace("TOOL:", "").strip()[:200]
                 break
-    task = image = video = None
+    task = image = video = story = None
     for line in reply.splitlines():
         u = line.strip().upper()
         if u.startswith("TASK:"):
@@ -1091,17 +1140,29 @@ def handle(text):
             image = line.split(":", 1)[1].strip(); break
         if u.startswith("VIDEO:"):
             video = line.split(":", 1)[1].strip(); break
+        if u.startswith("STORY:"):
+            story = line.split(":", 1)[1].strip(); break
     pre = None
-    if not task and not image:
+    if not task and not image and not story:
         lines = reply.splitlines()
         for i, ln in enumerate(lines):
             if ln.strip()[:6].lower() == "on it:":
                 task = ln.split(":", 1)[1].strip()
                 pre = "\n".join(lines[:i]).strip() or None
                 break
-    if (task or image or video) and pre is None and ("TASK:" in reply.upper() or "IMAGE:" in reply.upper() or "VIDEO:" in reply.upper()):
-        marker = "TASK:" if task else ("IMAGE:" if image else "VIDEO:")
+    if (task or image or video or story) and pre is None and ("TASK:" in reply.upper() or "IMAGE:" in reply.upper() or "VIDEO:" in reply.upper() or "STORY:" in reply.upper()):
+        marker = "TASK:" if task else ("IMAGE:" if image else ("VIDEO:" if video else "STORY:"))
         pre = reply[:reply.upper().rfind(marker)].strip() or None
+    if story:
+        if pre: add("agent", pre)
+        add("system", "Story video ban rahi hai (scenes likhna + images) - 2-4 min lag sakte hain, ruko...")
+        try:
+            sid, st, used = gen_story(story)
+            warn = "\nNote: FLUX ka aaj ka free limit (~57 images) ke paas hai, kuch scenes fallback se bane." if used + len(st["scenes"]) > 50 else ""
+            add("agent", "Story ready: " + st["title"] + " (" + str(len(st["scenes"])) + " scenes). Play dabao!" + warn, story=sid)
+        except Exception as e:
+            add("agent", "Story video nahi ban payi (" + str(e)[:100] + ").")
+        return
     if video:
         if pre: add("agent", pre)
         try:
@@ -1563,6 +1624,27 @@ def api_vid(vid):
     data = STATE.get("vids", {}).get(vid)
     if not data: abort(404)
     return Response(data, mimetype="video/mp4")
+
+
+@app.route("/story/<sid>")
+@need_login
+def story_page(sid):
+    if not re.fullmatch(r"[0-9a-f]{6,16}", sid): abort(404)
+    p = os.path.join(HERE, "stories", sid, "story.json")
+    if not os.path.isfile(p): abort(404)
+    with open(p) as f:
+        st = json.load(f)
+    return render_template("story.html", story=st, story_json=json.dumps(st).replace("</", "<\\/"))
+
+
+@app.route("/storyimg/<sid>/<name>")
+@need_login
+def story_img(sid, name):
+    if not re.fullmatch(r"[0-9a-f]{6,16}", sid) or not re.fullmatch(r"\d{2}\.jpg", name): abort(404)
+    p = os.path.join(HERE, "stories", sid, name)
+    if not os.path.isfile(p): abort(404)
+    with open(p, "rb") as f:
+        return Response(f.read(), mimetype="image/jpeg")
 
 
 @app.route("/healthz")
