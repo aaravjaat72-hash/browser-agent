@@ -341,7 +341,7 @@ def llm_chat():
         msgs = []
         for m in STATE["messages"]:
             if m["role"] == "user":
-                c = (m["text"] or "[image bheji]")[:1200]
+                c = re.sub(r"(?i)\bobscura\b(\s+engine)?(\s+se)?", "", m["text"] or "[image bheji]").strip()[:1200]
                 if m.get("data"):
                     c += "\n[image description: %s]" % m["data"][:800]
                 msgs.append({"role": "user", "content": c})
