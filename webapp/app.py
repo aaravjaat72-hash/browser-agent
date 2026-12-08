@@ -311,6 +311,35 @@ def mcp_command(text):
     return None
 
 
+CHAT_MODELS = {
+    "ultra": "nvidia/nemotron-3-ultra-550b-a55b",
+    "lightning": "nvidia/nemotron-3.5-lightning-30b-a3b",
+    "nano": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+    "kimi": "moonshotai/kimi-k3.1-pro",
+    "mistral": "mistralai/mistral-large-4-1t-a52b",
+}
+
+
+def chat_model():
+    return get_meta("chat_model") or TEXT_MODEL
+
+
+def model_command(text):
+    t = text.strip()
+    if re.match(r"(?i)^models?\s*(list|dikhao|batao|kya hai)?\s*$", t):
+        cur = chat_model()
+        lines = ["- %s (%s)%s" % (a, m, "  <- abhi yeh chal raha hai" if m == cur else "") for a, m in CHAT_MODELS.items()]
+        return "Chat models:\n" + "\n".join(lines) + "\nBadalne ke liye: 'model <naam>' jaise 'model lightning'."
+    m = re.match(r"(?i)^model\s+(\w[\w-]*)$", t)
+    if m:
+        a = m.group(1).lower()
+        if a not in CHAT_MODELS:
+            return "'%s' model nahi hai. 'model list' se options dekho." % a
+        set_meta("chat_model", CHAT_MODELS[a])
+        return "Chat model ab '%s' (%s). Agla reply isi se aayega. 'model ultra' se wapas default." % (a, CHAT_MODELS[a])
+    return None
+
+
 def load_tokens():
     try:
         raw = open(TOKENS_FILE, "rb").read()
@@ -577,7 +606,7 @@ VISION_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
 
 
 def nv_chat(messages, max_tokens=800, temperature=0.4, model=None):
-    body = json.dumps({"model": model or TEXT_MODEL, "messages": messages, "max_tokens": max_tokens,
+    body = json.dumps({"model": model or chat_model(), "messages": messages, "max_tokens": max_tokens,
                        "temperature": temperature}).encode()
     req = urllib.request.Request("https://integrate.api.nvidia.com/v1/chat/completions", body,
                                  {"Authorization": "Bearer " + CFG["nvidia_key"], "Content-Type": "application/json"}, method="POST")
@@ -843,6 +872,11 @@ def send():
     if sk_reply is None:
         try:
             sk_reply = mcp_command(text)
+        except Exception:
+            sk_reply = None
+    if sk_reply is None:
+        try:
+            sk_reply = model_command(text)
         except Exception:
             sk_reply = None
     if sk_reply is not None:
