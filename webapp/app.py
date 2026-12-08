@@ -368,7 +368,8 @@ def tm_req(path, method="GET", payload=None, tok=None):
     if tok:
         hdrs["Authorization"] = "Bearer " + tok
     req = urllib.request.Request("https://api.mail.tm" + path, body, hdrs, method=method)
-    return json.loads(urllib.request.urlopen(req, timeout=20).read())
+    r = json.loads(urllib.request.urlopen(req, timeout=20).read())
+    return {"hydra:member": r} if isinstance(r, list) else r
 
 
 def tempmail_create_tool(inp):
