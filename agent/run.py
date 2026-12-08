@@ -115,6 +115,7 @@ def captcha_mode(page, why):
     post("status", "Challenge detected (" + why + ") - human handoff, job paused")
     end = time.time() + HUMAN_TIMEOUT
     n = 0
+    clear_streak = 0
     while time.time() < end:
         for c in commands():
             if c.get("type") == "resume":
@@ -126,9 +127,11 @@ def captcha_mode(page, why):
             except Exception: pass
         shot(page)
         n += 1
-        if n % 4 == 0 and not detect_challenge(page):
-            post("captcha_cleared", page.url[:200])
-            return "challenge cleared - auto-resumed"
+        if n % 4 == 0:
+            clear_streak = clear_streak + 1 if not detect_challenge(page) else 0
+            if clear_streak >= 3:
+                post("captcha_cleared", page.url[:200])
+                return "challenge cleared - auto-resumed (stable)"
         time.sleep(1.2)
     post("captcha_timeout", page.url[:200])
     return "TIMEOUT: challenge not solved within the human window"
