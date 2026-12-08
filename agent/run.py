@@ -90,14 +90,19 @@ def detect_challenge(page):
                     return "element: " + sel
             except Exception:
                 pass
-        for sel in ('iframe[title="reCAPTCHA"]', 'iframe[src*="hcaptcha"][src*="checkbox"]',
+        for sel in ('iframe[title="reCAPTCHA"]', 'iframe[src*="hcaptcha"]',
                     'iframe[src*="challenges.cloudflare.com"]', '.cf-turnstile'):
             try:
-                el = page.locator(sel).first
-                if el.is_visible():
-                    bb = el.bounding_box()
-                    if bb and bb["width"] > 100:
-                        return "widget: " + sel
+                loc = page.locator(sel)
+                for i in range(min(loc.count(), 8)):
+                    try:
+                        el = loc.nth(i)
+                        if el.is_visible():
+                            bb = el.bounding_box()
+                            if bb and bb["width"] > 100 and bb["height"] > 50:
+                                return "widget: " + sel
+                    except Exception:
+                        continue
             except Exception:
                 pass
         body = (page.inner_text("body") or "")[:2500].lower()
@@ -128,7 +133,9 @@ def captcha_mode(page, why):
         shot(page)
         n += 1
         if n % 4 == 0:
-            clear_streak = clear_streak + 1 if not detect_challenge(page) else 0
+            still = detect_challenge(page)
+            if n % 8 == 0: post("status", "captcha watch: " + (still or "clear")[:90])
+            clear_streak = clear_streak + 1 if not still else 0
             if clear_streak >= 3:
                 post("captcha_cleared", page.url[:200])
                 return "challenge cleared - auto-resumed (stable)"
