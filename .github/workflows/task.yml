@@ -1,0 +1,29 @@
+name: browser-task
+on:
+  workflow_dispatch:
+    inputs:
+      task:
+        description: "What the browser agent should do"
+        required: true
+concurrency: browser-agent
+permissions:
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install playwright && python -m playwright install --with-deps chromium
+      - name: Run agent
+        env:
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          SITE_SECRETS: ${{ secrets.SITE_SECRETS }}
+          GH_TOKEN: ${{ secrets.AGENT_GH_TOKEN }}
+          VISION_MODEL: ${{ vars.VISION_MODEL }}
+          TASK: ${{ inputs.task }}
+        run: python agent/run.py "$TASK"
