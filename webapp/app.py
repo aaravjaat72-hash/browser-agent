@@ -1133,7 +1133,7 @@ def lang_line_for():
             else "\nMax's language for this conversation is English: reply in English.")
 
 
-def handle(text):
+def handle(text, owner=False):
     reply = None
     for _attempt in range(2):
         try:
@@ -1244,7 +1244,7 @@ def handle(text):
     job = uuid.uuid4().hex[:12]
     with LOCK:
         JOBS[job] = {"task": task, "engine": engine, "status": "starting", "ask": None,
-                     "cmds": [], "shot": None, "shot_n": 0, "t": time.time(), "owner": is_admin()}
+                     "cmds": [], "shot": None, "shot_n": 0, "t": time.time(), "owner": owner}
         cur = active_j()
         if not cur or cur["status"] == "done":
             STATE["job"] = job
@@ -1558,7 +1558,7 @@ def send():
         with LOCK:
             aj["cmds"].append({"type": "resume", "text": text})
         return jsonify(ok=True)
-    threading.Thread(target=handle, args=(text,), daemon=True).start()
+    threading.Thread(target=handle, args=(text, is_admin()), daemon=True).start()
     return jsonify(ok=True)
 
 
