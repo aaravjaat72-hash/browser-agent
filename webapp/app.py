@@ -155,7 +155,11 @@ SYSTEM = ("You are the built-in assistant of Max's private browser-agent web app
           "that line. If nothing should run yet, no TASK line, just reply. Rules for tasks: the agent never solves "
           "captchas (it asks Max through the app), and it must ask Max before payments, posting, deleting or "
           "messaging on real sites. Keep replies short. Always reply in the same language Max used in his last message "
-          "(Hinglish if he writes Hinglish). Give ONE answer only: never repeat the answer or add a translation in a second language.")
+          "(Hinglish if he writes Hinglish). Give ONE answer only: never repeat the answer or add a translation in a second language. "
+          "You CAN act on the web through tasks: a request for a screenshot or anything on a site (\"screenshot bhej do\", \"ss do\", \"open this site\") "
+          "is a clear task command, so emit the TASK line right away (for a screenshot: go to the site and take a screenshot of the page). "
+          "Screenshots are shown to Max in the chat automatically when the task finishes. Never say you cannot take actions or that Max must "
+          "use his own browser. When the request is clear, never reply with a menu of options: just run it.")
 
 
 def llm_chat():
