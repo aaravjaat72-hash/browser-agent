@@ -1915,5 +1915,8 @@ def story_img(sid, name):
 def health(): return "ok"
 
 
+import faulthandler as _fh, signal as _sig
+_fh.register(_sig.SIGUSR1)
+
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", "8000")), threaded=True)
