@@ -200,8 +200,7 @@ def index():
     return render_template("index.html", csrf=session.get("csrf", "open"), open_mode=OPEN)
 
 
-def dispatch(job_id, task, history):
-    engine = "obscura" if "obscura" in task.lower() else "chromium"
+def dispatch(job_id, task, history, engine="chromium"):
     body = json.dumps({"ref": "main", "inputs": {"job_id": job_id, "task": task[:4000], "history": history[-6000:], "engine": engine}}).encode()
     req = urllib.request.Request(f"https://api.github.com/repos/{CFG['repo']}/actions/workflows/task.yml/dispatches", body,
                                  {"Authorization": "Bearer " + CFG["gh_token"], "Accept": "application/vnd.github+json"}, method="POST")
@@ -395,12 +394,12 @@ def handle(text):
     with LOCK:
         STATE.update(job=job, status="starting", ask=None, cmds=[], shot=None, task=task)
     try:
-        dispatch(job, task, hist)
+        dispatch(job, task, hist, engine=("obscura" if "obscura" in text.lower() else "chromium"))
     except Exception as e:
         with LOCK: STATE["status"] = "idle"
         add("system", "Could not start the job: " + str(e)[:150]); return
     with LOCK: DAY["n"] += 1
-    add("agent", "On it (Obscura engine): " + task[:300] if "obscura" in task.lower() else "On it: " + task[:300])
+    add("agent", "On it (Obscura engine): " + task[:300] if "obscura" in text.lower() else "On it: " + task[:300])
     add("system", "Starting the browser (first start takes 1-2 minutes)...")
 
 
