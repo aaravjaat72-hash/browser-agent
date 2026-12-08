@@ -5,16 +5,37 @@ on:
   workflow_dispatch:
 
 jobs:
-  check:
+  check-altare:
     runs-on: ubuntu-latest
     steps:
-      - name: Health check
+      - name: Health check (Altare primary)
+        id: health
+        run: |
+          code=$(curl -s -o /dev/null -w '%{http_code}' -m 20 https://t-fe2kgayc.go.altare.global/healthz || echo 000)
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "altare healthz returned $code"
+      - name: Restart app + tunnel via SSH (Altare)
+        if: steps.health.outputs.code != '200'
+        run: |
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "${{ secrets.SSH_KEY_ALTARE }}" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          ssh -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 -p 25362 root@sg-sgp01.altare.global 'sh /root/start-nova.sh; pkill -f "altr tunnel" 2>/dev/null; sleep 1; nohup altr tunnel 8000 >> /root/tunnel.log 2>&1 < /dev/null & sleep 3; tail -2 /root/tunnel.log'
+          sleep 12
+          code=$(curl -s -o /dev/null -w '%{http_code}' -m 20 https://t-fe2kgayc.go.altare.global/healthz || echo 000)
+          echo "after restart altare healthz returned $code"
+          test "$code" = "200"
+
+  check-uppcoder:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Health check (Uppcoder fallback)
         id: health
         run: |
           code=$(curl -s -o /dev/null -w '%{http_code}' -m 20 https://dyo1v31v-python-browser-agent.apps-2.websson.cloud/healthz || echo 000)
           echo "code=$code" >> "$GITHUB_OUTPUT"
-          echo "healthz returned $code"
-      - name: Restart via SSH
+          echo "uppcoder healthz returned $code"
+      - name: Restart via SSH (Uppcoder)
         if: steps.health.outputs.code != '200'
         run: |
           mkdir -p ~/.ssh && chmod 700 ~/.ssh
@@ -23,5 +44,5 @@ jobs:
           ssh -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 -p 2222 dyo1v31v@dyo1v31v-python-browser-agent.apps-2.websson.cloud 'sh ~/start-nova.sh'
           sleep 12
           code=$(curl -s -o /dev/null -w '%{http_code}' -m 20 https://dyo1v31v-python-browser-agent.apps-2.websson.cloud/healthz || echo 000)
-          echo "after restart healthz returned $code"
+          echo "after restart uppcoder healthz returned $code"
           test "$code" = "200"
