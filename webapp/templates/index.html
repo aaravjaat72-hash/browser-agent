@@ -50,6 +50,9 @@ h1 span{color:var(--cyan)}
 .bubble img{max-width:100%;border-radius:12px;display:block;margin-top:8px;border:1px solid var(--line)}
 .bubble.sys{align-self:center;background:transparent;border:0;color:var(--muted);font-size:12.5px;padding:2px 8px}
 #askbar{display:none;margin:0 auto 8px;width:100%;max-width:760px;border:1px solid rgba(20,216,197,.35);background:rgba(20,216,197,.08);border-radius:14px;padding:9px 14px;font-size:13.5px;color:#bff3ec}
+.askrow{display:flex;gap:8px;margin-top:8px}
+#asknote{flex:1;min-width:0;border:1px solid rgba(255,255,255,.18);background:rgba(0,0,0,.35);color:#fff;border-radius:10px;padding:8px 10px;font-size:14px;outline:0}
+#cont{border:0;border-radius:10px;padding:8px 16px;background:var(--cyan);color:#04211e;font-weight:700;cursor:pointer}
 .composer-area{position:relative;z-index:3;flex:none;padding:10px 4.2% max(15px,env(safe-area-inset-bottom))}
 .composer{min-height:60px;width:100%;max-width:760px;margin:0 auto;border-radius:32px;border:1px solid rgba(255,255,255,.17);background:rgba(25,28,28,.94);box-shadow:0 8px 35px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.04);display:flex;align-items:center;gap:9px;padding:6px 8px 6px 18px;backdrop-filter:blur(20px)}
 #message{min-width:0;flex:1;border:0;outline:0;background:transparent;color:#fff;font-size:16px;height:44px}
@@ -92,7 +95,7 @@ h1 span{color:var(--cyan)}
     <section class="conversation" id="conversation" aria-live="polite"></section>
   </main>
   <div class="composer-area">
-    <div id=askbar></div>
+    <div id=askbar><span id=asktext></span><div class=askrow><input id=asknote placeholder="Note / OTP / answer (optional)"><button id=cont type="button">Continue</button></div></div>
     <form class="composer" id="form">
       <input id="message" placeholder="Message Nova..." autocomplete="off" aria-label="Message">
       <button class="send mic" type="button" id="clip" aria-label="Upload PDF" style="background:rgba(255,255,255,.08);box-shadow:none;display:grid"><svg viewBox="0 0 24 24" style="stroke:#cfe6e2"><path d="M21 12l-8.5 8.5a5.5 5.5 0 0 1-7.8-7.8L13 4.5a3.7 3.7 0 0 1 5.2 5.2l-8.2 8.2a1.85 1.85 0 0 1-2.6-2.6L14.8 8"/></svg></button>
@@ -103,14 +106,18 @@ h1 span{color:var(--cyan)}
   </div>
 </div>
 <script>
-const CSRF="{{csrf}}";let since=0,shotN=0;const $=i=>document.getElementById(i);
+const CSRF="{{csrf}}";let since=0,shotN=0,curStatus='idle';const $=i=>document.getElementById(i);
 const welcome=$('welcome'),conversation=$('conversation'),input=$('message');
 function nearBottom(){const m=document.querySelector('.main');return m.scrollHeight-m.scrollTop-m.clientHeight<160}
 function addBubble(text,kind,shotId){const stick=kind=='user'||nearBottom();const el=document.createElement('div');el.className='bubble '+kind;if(text)el.appendChild(document.createTextNode(text));if(shotId){const im=document.createElement('img');im.src='api/shot/'+shotId;im.alt='screenshot';im.onload=()=>{if(stick)document.querySelector('.main').scrollTop=1e9};im.onerror=()=>{el.remove()};el.appendChild(im)}conversation.appendChild(el);conversation.style.display='flex';welcome.style.display='none';if(stick){const m=document.querySelector('.main');m.scrollTop=1e9}}
 document.querySelectorAll('.suggestion').forEach(btn=>btn.addEventListener('click',()=>{input.value=btn.dataset.prompt+' ';input.focus();}));
 async function api(p,b){const r=await fetch(p,{method:b?'POST':'GET',headers:{'Content-Type':'application/json','X-CSRF':CSRF},body:b?JSON.stringify(b):undefined});return r}
 $('form').addEventListener('submit',async e=>{e.preventDefault();const text=input.value.trim();if(!text)return;input.value='';const r=await api('api/send',{text});if(!r.ok){const j=await r.json();addBubble(j.error||'error','sys')}});
-$('takeover').addEventListener('click',()=>api('api/control',{type:'pause'}));
+$('takeover').addEventListener('click',()=>{
+if(curStatus=='asking'){addBubble('Control already tumhare paas hai. Preview par tap karke click karo, phir niche Continue dabao.','sys');return}
+if(curStatus=='idle'||curStatus=='done'){addBubble('Abhi koi task nahi chal raha. Pehle koi task start karo, uske baad Take over se browser ka control le sakte ho.','sys');return}
+api('api/control',{type:'pause'});
+addBubble('Control mil raha hai... live preview par tap karke click/type karo. Niche Continue dabate hi Nova wapas chalu hogi.','sys')});
 let speakOn=false;
 $('speak').onclick=()=>{speakOn=!speakOn;$('speak').classList.toggle('on',speakOn);if(!speakOn&&window.speechSynthesis)speechSynthesis.cancel()};
 function say(t){if(!speakOn||!window.speechSynthesis||!t)return;const u=new SpeechSynthesisUtterance(t.slice(0,500));u.lang=/[\u0900-\u097F]/.test(t)?'hi-IN':'en-IN';speechSynthesis.cancel();speechSynthesis.speak(u)}
@@ -119,13 +126,16 @@ $('pdffile').onchange=async e=>{const f=e.target.files[0];if(!f)return;e.target.
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
 if(SR){const mic=$('mic');mic.style.display='grid';let rec=null,on=false;
 mic.onclick=()=>{if(on){rec.stop();return}rec=new SR();rec.lang='en-IN';rec.interimResults=true;on=true;mic.classList.add('on');rec.onresult=e=>{input.value=Array.from(e.results).map(r=>r[0].transcript).join('')};rec.onend=()=>{on=false;mic.classList.remove('on')};rec.onerror=rec.onend;try{rec.start()}catch(x){on=false;mic.classList.remove('on')}};}
-$('stop').addEventListener('click',()=>api('api/control',{type:'stop'}));
+$('stop').addEventListener('click',()=>{
+if(curStatus=='idle'||curStatus=='done'){addBubble('Koi task nahi chal raha, kuch rokne ki zaroorat nahi.','sys');return}
+api('api/control',{type:'stop'});addBubble('Task rok raha hoon...','sys')});
+$('cont').addEventListener('click',()=>{api('api/control',{type:'resume',text:$('asknote').value});$('asknote').value='';addBubble('Nova wapas chalu...','sys')});
 $('img').onclick=e=>{const r=e.target.getBoundingClientRect();const x=(e.clientX-r.left)/r.width*1280,y=(e.clientY-r.top)/r.height*800;api('api/control',{type:'click',x:x,y:y})};
 async function poll(){try{const j=await (await api('api/state?since='+since)).json();
 const fresh=since!==0;
 j.messages.forEach(m=>{const wasFresh=fresh;since=m.i;const kind=m.role=='system'?'sys':(m.role=='user'?'user':'ai');addBubble(m.text,kind,m.shot);if(wasFresh&&kind=='ai'&&m.text)say(m.text)});
-$('st').textContent=j.status;
-$('askbar').style.display=j.status=='asking'?'block':'none';$('askbar').textContent=j.ask?('Nova needs you: '+j.ask+' — type your answer below and send.'):'';
+curStatus=j.status;$('st').textContent=j.status;
+$('askbar').style.display=j.status=='asking'?'block':'none';$('asktext').textContent=j.ask?('Nova needs you: '+j.ask):'';
 if(j.shot_n!=shotN){shotN=j.shot_n;$('prev').style.display='block';$('img').src='api/shot?'+shotN}
 }catch(e){}setTimeout(poll,1500)}
 poll();
