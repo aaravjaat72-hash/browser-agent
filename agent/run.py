@@ -119,6 +119,7 @@ def captcha_mode(page, why):
     post("captcha", page.url[:200])
     post("status", "Challenge detected (" + why + ") - human handoff, job paused")
     end = time.time() + HUMAN_TIMEOUT
+    start = time.time()
     n = 0
     clear_streak = 0
     while time.time() < end:
@@ -136,7 +137,7 @@ def captcha_mode(page, why):
             still = detect_challenge(page)
             if n % 8 == 0: post("status", "captcha watch: " + (still or "clear")[:90])
             clear_streak = clear_streak + 1 if not still else 0
-            if clear_streak >= 3:
+            if clear_streak >= 5 and time.time() - start >= 45:
                 post("captcha_cleared", page.url[:200])
                 return "challenge cleared - auto-resumed (stable)"
         time.sleep(1.2)
