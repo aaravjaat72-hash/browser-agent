@@ -98,6 +98,7 @@ Actions: {"a":"goto","url":"..."} {"a":"click","id":N} {"a":"type","id":N,"text"
 {"a":"press","key":"Enter"} {"a":"look","q":"what to check in the screenshot"} (a vision model answers)
 {"a":"ask","q":"why you need the human"} (captchas, OTP/2FA codes, SMS/email codes you cannot read, anything blocked; the human types the answer in the chat and you get it back)
 {"a":"confirm","q":"what you are about to do"} (REQUIRED before payments, posting, deleting, changing account settings, sending messages)
+{"a":"api","service":"github|vercel|cloudflare","method":"GET","path":"/user/repos","body":{}} (calls that service's REST API with the saved token, if one is listed above as "<service> api token"; GET anytime, but you MUST use confirm and get a yes before any non-GET call: create, update, deploy, delete)
 {"a":"done","result":"final answer for the user"}
 Never try to solve captchas: use ask. Never invent data. Keep the final result short.
 Language: the final result is ONE answer in the same language the user wrote in (Hinglish if they wrote Hinglish/Hindi, English if they wrote English). Never give the answer twice and never add a translation in a second language.
@@ -150,6 +151,26 @@ def main(task, history):
                     hist.append({"role": "user", "content": "HUMAN: " + human_mode(page, act.get("q", "Need your help"))})
                 elif a == "confirm":
                     hist.append({"role": "user", "content": "HUMAN ANSWER (yes means proceed): " + human_mode(page, "CONFIRM: " + act.get("q", "") + "  Type yes or no in the note box, then press Continue.")})
+                elif a == "api":
+                    svc = str(act.get("service", "")).lower()
+                    path = str(act.get("path", ""))
+                    bases = {"github": "https://api.github.com", "vercel": "https://api.vercel.com", "cloudflare": "https://api.cloudflare.com/client/v4"}
+                    tok = SECRETS.get(svc + " api token")
+                    if svc not in bases or not path.startswith("/") or "://" in path or "@" in path:
+                        raise ValueError("bad api action")
+                    if not tok:
+                        hist.append({"role": "user", "content": "No saved " + svc + " API token. Tell the user to add it in Settings (gear button)."})
+                    else:
+                        hdrs = {"Authorization": "Bearer " + tok, "Accept": "application/json", "Content-Type": "application/json", "User-Agent": "nova-agent"}
+                        if svc == "github": hdrs["X-GitHub-Api-Version"] = "2022-11-28"
+                        body = json.dumps(act.get("body")).encode() if act.get("body") is not None else None
+                        req = urllib.request.Request(bases[svc] + path[:900], body, hdrs, method=str(act.get("method", "GET")).upper())
+                        try:
+                            r = urllib.request.urlopen(req, timeout=40)
+                            res = "HTTP " + str(r.status) + ": " + r.read().decode("utf-8", "replace")[:2500]
+                        except urllib.error.HTTPError as e:
+                            res = "HTTP " + str(e.code) + ": " + e.read().decode("utf-8", "replace")[:1200]
+                        hist.append({"role": "user", "content": "API RESULT: " + res})
                 elif a == "done":
                     shot(page); post("answer", act.get("result", "")); return
             except SystemExit:

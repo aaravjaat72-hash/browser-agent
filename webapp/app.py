@@ -48,6 +48,25 @@ def save_creds(items):
     with os.fdopen(fd, "wb") as f:
         f.write(data)
 
+
+TOKENS_FILE = os.path.join(HERE, "tokens.json")
+API_SERVICES = ("github", "vercel", "cloudflare")
+
+
+def load_tokens():
+    try:
+        raw = open(TOKENS_FILE, "rb").read()
+        return json.loads(FERNET.decrypt(raw).decode())
+    except Exception:
+        return []
+
+
+def save_tokens(items):
+    data = FERNET.encrypt(json.dumps(items).encode())
+    fd = os.open(TOKENS_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+
 STATE = {"messages": [], "job": None, "shot": None, "shot_n": 0, "shot_id": 0, "shots": {}, "ask": None, "cmds": [], "status": "idle", "n": 0}
 
 DB = sqlite3.connect(os.path.join(HERE, "memory.db"), check_same_thread=False)
@@ -290,9 +309,13 @@ def update_memory():
 
 def llm_chat():
     sites = [c["site"] for c in load_creds()]
+    tok_svcs = [t["service"] for t in load_tokens()]
     saved = ("\nSaved logins exist for these sites only: " + (", ".join(sites) if sites else "none") +
              ". If a task needs a login to a site not in that list, tell Max to add it with the gear (Settings) button at the top, "
-             "and never claim you have credentials or will use 'runtime credentials'.")
+             "and never claim you have credentials or will use 'runtime credentials'." +
+             (" API tokens are saved for: " + ", ".join(tok_svcs) +
+              ". The agent can call these services' APIs inside tasks, and it must still ask Max before any write, deploy or delete."
+              if tok_svcs else ""))
     with LOCK:
         msgs = []
         for m in STATE["messages"]:
@@ -366,7 +389,8 @@ def settings_page():
     if OPEN: abort(404)
     if not authed(): return rel("login")
     items = [{"i": i, "site": c["site"], "username": c.get("username", ""), "notes": bool(c.get("notes"))} for i, c in enumerate(load_creds())]
-    return render_template("settings.html", csrf=session["csrf"], items=items)
+    tokens = [t["service"] for t in load_tokens()]
+    return render_template("settings.html", csrf=session["csrf"], items=items, tokens=tokens, services=API_SERVICES)
 
 
 @app.route("/settings/add", methods=["POST"])
@@ -401,6 +425,30 @@ def settings_del():
     return rel("../settings")
 
 
+@app.route("/settings/add_token", methods=["POST"])
+def settings_add_token():
+    if OPEN: abort(404)
+    if not authed(): return rel("login")
+    if not hmac.compare_digest(request.form.get("csrf", ""), session.get("csrf", "x")): abort(403)
+    service = (request.form.get("service") or "").strip().lower()
+    token = (request.form.get("token") or "").strip()
+    if service in API_SERVICES and token:
+        items = [t for t in load_tokens() if t["service"] != service]
+        items.append({"service": service, "token": token})
+        save_tokens(items)
+    return rel("../settings")
+
+
+@app.route("/settings/del_token", methods=["POST"])
+def settings_del_token():
+    if OPEN: abort(404)
+    if not authed(): return rel("login")
+    if not hmac.compare_digest(request.form.get("csrf", ""), session.get("csrf", "x")): abort(403)
+    service = (request.form.get("service") or "").strip().lower()
+    save_tokens([t for t in load_tokens() if t["service"] != service])
+    return rel("../settings")
+
+
 @app.route("/job/<job>/secrets")
 def job_secrets(job):
     if OPEN: abort(404)
@@ -413,6 +461,9 @@ def job_secrets(job):
             if c.get("username"): out[c["site"] + " username"] = c["username"]
             if c.get("password"): out[c["site"] + " password"] = c["password"]
             if c.get("notes"): out[c["site"] + " notes"] = c["notes"]
+    for t in load_tokens():
+        if t["service"] in task.lower():
+            out[t["service"] + " api token"] = t["token"]
     return jsonify(secrets=out)
 
 

@@ -22,3 +22,18 @@ button.del{background:#a33;padding:4px 10px}
 <input name=password type=password placeholder="Password" autocomplete=new-password>
 <textarea name=notes rows=2 placeholder="Notes for the agent (optional)"></textarea>
 <button>Save</button></form>
+
+<h3 style="margin-top:22px">API tokens (scoped)</h3>
+<p class=dim>Stored encrypted. The agent receives a service's token only when the task mentions that service, and it asks you before any write, deploy or delete. Create the token with the smallest scopes needed (e.g. GitHub: only the repos it should touch; Cloudflare: only the zone/workers it needs).</p>
+{% for svc in tokens %}
+<div class=row><span><b>{{svc}}</b><br><span class=dim>token &bull;&bull;&bull;&bull;&bull;&bull;</span></span>
+<form method=post action="settings/del_token" style="margin:0"><input type=hidden name=csrf value="{{csrf}}"><input type=hidden name=service value="{{svc}}"><button class=del>Delete</button></form></div>
+{% else %}<p class=dim>No API tokens saved yet.</p>{% endfor %}
+<h3>Add an API token</h3>
+<form method=post action="settings/add_token">
+<input type=hidden name=csrf value="{{csrf}}">
+<select name=service style="width:100%;padding:8px;border-radius:8px;border:1px solid #444;background:#222;color:#eee;margin:4px 0">
+{% for s in services %}<option value="{{s}}">{{s}}</option>{% endfor %}
+</select>
+<input name=token type=password placeholder="Paste the token" required autocomplete=new-password>
+<button>Save</button></form>
