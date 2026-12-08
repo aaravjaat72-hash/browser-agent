@@ -48,7 +48,7 @@ def save_creds(items):
     with os.fdopen(fd, "wb") as f:
         f.write(data)
 
-STATE = {"messages": [], "job": None, "shot": None, "shot_n": 0, "ask": None, "cmds": [], "status": "idle", "n": 0}
+STATE = {"messages": [], "job": None, "shot": None, "shot_n": 0, "shot_id": 0, "shots": {}, "ask": None, "cmds": [], "status": "idle", "n": 0}
 FAILS = {}
 
 
@@ -79,10 +79,12 @@ def csrf_ok():
     return OPEN or hmac.compare_digest(request.headers.get("X-CSRF", ""), session.get("csrf", "x"))
 
 
-def add(role, text):
+def add(role, text, shot=None):
     with LOCK:
         STATE["n"] += 1
-        STATE["messages"].append({"i": STATE["n"], "role": role, "text": text, "t": int(time.time())})
+        m = {"i": STATE["n"], "role": role, "text": text, "t": int(time.time())}
+        if shot: m["shot"] = shot
+        STATE["messages"].append(m)
         STATE["messages"] = STATE["messages"][-200:]
 
 
@@ -152,7 +154,8 @@ SYSTEM = ("You are the built-in assistant of Max's private browser-agent web app
           "credentials already agreed in this chat). Never invent credentials. Anything else you say goes before "
           "that line. If nothing should run yet, no TASK line, just reply. Rules for tasks: the agent never solves "
           "captchas (it asks Max through the app), and it must ask Max before payments, posting, deleting or "
-          "messaging on real sites. Keep replies short.")
+          "messaging on real sites. Keep replies short. Always reply in the same language Max used in his last message "
+          "(Hinglish if he writes Hinglish). Give ONE answer only: never repeat the answer or add a translation in a second language.")
 
 
 def llm_chat():
@@ -295,6 +298,14 @@ def shot():
     return Response(img, mimetype="image/jpeg")
 
 
+@app.route("/api/shot/<int:sid>")
+@need_login
+def shot_by_id(sid):
+    with LOCK: img = STATE["shots"].get(sid)
+    if not img: abort(404)
+    return Response(img, mimetype="image/jpeg")
+
+
 @app.route("/api/control", methods=["POST"])
 @need_login
 def control():
@@ -325,6 +336,10 @@ def job_event(job):
         import base64
         with LOCK:
             STATE["shot"] = base64.b64decode(d["image"]); STATE["shot_n"] += 1
+            STATE["shot_id"] += 1
+            STATE["shots"][STATE["shot_id"]] = STATE["shot"]
+            while len(STATE["shots"]) > 12:
+                del STATE["shots"][min(STATE["shots"])]
             if STATE["status"] in ("starting",): STATE["status"] = "running"
     elif k == "status":
         with LOCK:
@@ -335,8 +350,10 @@ def job_event(job):
         with LOCK: STATE["ask"] = t; STATE["status"] = "asking"
         add("system", "Needs you: " + t)
     elif k == "answer":
-        with LOCK: STATE["status"] = "done"; STATE["ask"] = None
-        add("agent", t)
+        with LOCK:
+            STATE["status"] = "done"; STATE["ask"] = None
+            sid = STATE["shot_id"] if STATE.get("shot") else None
+        add("agent", t, shot=sid)
     return jsonify(ok=True)
 
 

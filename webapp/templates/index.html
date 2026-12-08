@@ -23,7 +23,7 @@ button{color:inherit;cursor:pointer;-webkit-tap-highlight-color:transparent}
 .brand{display:flex;align-items:center;gap:10px;font-size:15px;font-weight:650;letter-spacing:.2px}
 .brand-mark{width:33px;height:33px;border-radius:11px;display:grid;place-items:center;color:var(--cyan);background:rgba(20,216,197,.09);border:1px solid rgba(20,216,197,.22);font-size:21px}
 #st{font-size:11px;color:var(--muted);font-weight:600;margin-left:4px}
-.main{position:relative;z-index:1;flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:12px 6.5% 14px;overflow:auto}
+.main{position:relative;z-index:1;flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:flex-start;padding:12px 6.5% 14px;overflow:auto}
 .welcome{width:100%;max-width:620px;text-align:center;margin:auto 0}
 .orbit{width:112px;height:112px;margin:0 auto 27px;position:relative;display:grid;place-items:center}
 .orbit:before,.orbit:after{content:"";position:absolute;border:1px solid rgba(20,216,197,.25);border-radius:50%;width:145px;height:48px;transform:rotate(-18deg)}
@@ -43,10 +43,11 @@ h1 span{color:var(--cyan)}
 .chevron{color:#8e9998;font-size:20px}
 #prev{display:none;width:100%;max-width:650px;background:#000;border:1px solid var(--line);border-radius:14px;overflow:hidden;margin-bottom:10px}
 #prev img{width:100%;display:block;cursor:crosshair}
-.conversation{display:none;width:100%;max-width:650px;align-self:center;flex-direction:column;gap:14px;padding:6px 0;margin:auto 0}
+.conversation{display:none;width:100%;max-width:650px;align-self:center;flex-direction:column;gap:14px;padding:6px 0;margin:0}
 .bubble{max-width:88%;padding:13px 16px;border-radius:19px;font-size:15px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}
 .bubble.user{align-self:flex-end;background:#173c3a;border:1px solid rgba(20,216,197,.22);border-bottom-right-radius:6px}
 .bubble.ai{align-self:flex-start;background:#151a1a;border:1px solid rgba(255,255,255,.09);border-bottom-left-radius:6px}
+.bubble img{max-width:100%;border-radius:12px;display:block;margin-top:8px;border:1px solid var(--line)}
 .bubble.sys{align-self:center;background:transparent;border:0;color:var(--muted);font-size:12.5px;padding:2px 8px}
 #askbar{display:none;margin:0 auto 8px;width:100%;max-width:760px;border:1px solid rgba(20,216,197,.35);background:rgba(20,216,197,.08);border-radius:14px;padding:9px 14px;font-size:13.5px;color:#bff3ec}
 .composer-area{position:relative;z-index:3;flex:none;padding:10px 4.2% max(15px,env(safe-area-inset-bottom))}
@@ -92,7 +93,8 @@ h1 span{color:var(--cyan)}
 <script>
 const CSRF="{{csrf}}";let since=0,shotN=0;const $=i=>document.getElementById(i);
 const welcome=$('welcome'),conversation=$('conversation'),input=$('message');
-function addBubble(text,kind){const el=document.createElement('div');el.className='bubble '+kind;el.textContent=text;conversation.appendChild(el);conversation.style.display='flex';welcome.style.display='none';const m=document.querySelector('.main');m.scrollTop=1e9;}
+function nearBottom(){const m=document.querySelector('.main');return m.scrollHeight-m.scrollTop-m.clientHeight<160}
+function addBubble(text,kind,shotId){const stick=kind=='user'||nearBottom();const el=document.createElement('div');el.className='bubble '+kind;if(text)el.appendChild(document.createTextNode(text));if(shotId){const im=document.createElement('img');im.src='api/shot/'+shotId;im.alt='screenshot';im.onload=()=>{if(stick)document.querySelector('.main').scrollTop=1e9};el.appendChild(im)}conversation.appendChild(el);conversation.style.display='flex';welcome.style.display='none';if(stick){const m=document.querySelector('.main');m.scrollTop=1e9}}
 document.querySelectorAll('.suggestion').forEach(btn=>btn.addEventListener('click',()=>{input.value=btn.dataset.prompt+' ';input.focus();}));
 async function api(p,b){const r=await fetch(p,{method:b?'POST':'GET',headers:{'Content-Type':'application/json','X-CSRF':CSRF},body:b?JSON.stringify(b):undefined});return r}
 $('form').addEventListener('submit',async e=>{e.preventDefault();const text=input.value.trim();if(!text)return;input.value='';const r=await api('api/send',{text});if(!r.ok){const j=await r.json();addBubble(j.error||'error','sys')}});
@@ -100,7 +102,7 @@ $('takeover').addEventListener('click',()=>api('api/control',{type:'pause'}));
 $('stop').addEventListener('click',()=>api('api/control',{type:'stop'}));
 $('img').onclick=e=>{const r=e.target.getBoundingClientRect();const x=(e.clientX-r.left)/r.width*1280,y=(e.clientY-r.top)/r.height*800;api('api/control',{type:'click',x:x,y:y})};
 async function poll(){try{const j=await (await api('api/state?since='+since)).json();
-j.messages.forEach(m=>{since=m.i;addBubble(m.text,m.role=='system'?'sys':(m.role=='user'?'user':'ai'))});
+j.messages.forEach(m=>{since=m.i;addBubble(m.text,m.role=='system'?'sys':(m.role=='user'?'user':'ai'),m.shot)});
 $('st').textContent=j.status;
 $('askbar').style.display=j.status=='asking'?'block':'none';$('askbar').textContent=j.ask?('Nova needs you: '+j.ask+' — type your answer below and send.'):'';
 if(j.shot_n!=shotN){shotN=j.shot_n;$('prev').style.display='block';$('img').src='api/shot?'+shotN}
