@@ -1,6 +1,6 @@
 """Private web chat for the browser agent. Login protected. Relays tasks to GitHub Actions and shows the live preview.
 Config comes from config.json (not committed): user, pw_hash (scrypt, "salt$hash" hex), session_secret, job_secret, gh_token, repo."""
-import os, re, json, time, uuid, hmac, hashlib, secrets, sqlite3, threading, urllib.request, urllib.parse
+import os, re, json, time, uuid, hmac, hashlib, secrets, sqlite3, threading, urllib.request, urllib.parse, base64
 from flask import Flask, request, jsonify, session, redirect, render_template, Response, abort, url_for
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -236,17 +236,26 @@ def hf_token():
     return ""
 
 
+def cf_creds():
+    for t in load_tokens():
+        if t.get("service") == "cloudflare":
+            return t.get("token") or "", t.get("account") or ""
+    return "", ""
+
+
 def gen_image(prompt):
     full = enhance_image_prompt(prompt)[:700]
-    tok = hf_token()
-    if tok:
+    tok, acct = cf_creds()
+    if tok and acct:
         try:
-            body = json.dumps({"inputs": full, "parameters": {"width": 1024, "height": 1024}}).encode()
-            req = urllib.request.Request("https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell",
+            body = json.dumps({"prompt": full}).encode()
+            req = urllib.request.Request("https://api.cloudflare.com/client/v4/accounts/%s/ai/run/@cf/black-forest-labs/flux-1-schnell" % acct,
                                          body, {"Authorization": "Bearer " + tok, "Content-Type": "application/json"}, method="POST")
-            data = urllib.request.urlopen(req, timeout=180).read()
-            if len(data) > 5000:
-                return data
+            resp = json.loads(urllib.request.urlopen(req, timeout=180).read())
+            if resp.get("success") and (resp.get("result") or {}).get("image"):
+                data = base64.b64decode(resp["result"]["image"])
+                if len(data) > 5000:
+                    return data
         except Exception:
             pass
     url = ("https://image.pollinations.ai/prompt/" + urllib.parse.quote(full) +
