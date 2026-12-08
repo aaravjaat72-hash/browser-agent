@@ -29,6 +29,10 @@ STATE = {"messages": [], "job": None, "shot": None, "shot_n": 0, "ask": None, "c
 FAILS = {}
 
 
+def rel(loc):
+    r = Response("", status=302); r.headers["Location"] = loc; return r
+
+
 def check_pw(pw):
     salt, h = CFG["pw_hash"].split("$")
     d = hashlib.scrypt(pw.encode(), salt=bytes.fromhex(salt), n=2**14, r=8, p=1, dklen=32).hex()
@@ -42,7 +46,7 @@ def authed():
 def need_login(f):
     def w(*a, **k):
         if not authed():
-            return (jsonify(error="login"), 401) if "/api/" in request.path else redirect(url_for("login"))
+            return (jsonify(error="login"), 401) if "/api/" in request.path else rel("login")
         return f(*a, **k)
     w.__name__ = f.__name__
     return w
@@ -76,7 +80,7 @@ def login():
             return render_template("login.html", err="Too many tries. Wait 10 minutes."), 429
         if hmac.compare_digest(request.form.get("user", ""), CFG["user"]) and check_pw(request.form.get("password", "")):
             session.clear(); session.permanent = True; session["ok"] = True; session["csrf"] = secrets.token_hex(16)
-            return redirect(url_for("index"))
+            return rel("./")
         FAILS[ip].append(now); time.sleep(1)
         return render_template("login.html", err="Wrong username or password."), 401
     return render_template("login.html", err="")
@@ -84,7 +88,7 @@ def login():
 
 @app.route("/logout", methods=["POST"])
 def logout():
-    session.clear(); return redirect(url_for("login"))
+    session.clear(); return rel("login")
 
 
 @app.route("/")
