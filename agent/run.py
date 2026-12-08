@@ -123,6 +123,12 @@ def main(task, history):
             page = b.new_context(viewport={"width": 1280, "height": 800}).new_page()
         post("status", "Browser started")
         try:
+            http(f"{APP}/healthz", timeout=15); print("app probe ok")
+        except urllib.error.HTTPError as e:
+            print("app probe HTTP", e.code)
+        except Exception as e:
+            print("app probe", type(e).__name__)
+        try:
             SECRETS.update(http(f"{APP}/job/{JOB_ID}/secrets", headers={"Authorization": "Bearer " + JOB_SECRET}, timeout=20).get("secrets", {}))
         except Exception:
             pass
