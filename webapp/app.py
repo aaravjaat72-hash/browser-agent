@@ -935,9 +935,9 @@ SYSTEM = ("You are the built-in assistant of Max's private browser-agent web app
           "If Max asks you to create, draw or generate a picture or image (not a screenshot of a site), put the image description on ONE line "
           "starting with \"IMAGE: \" (write a detailed English prompt for the picture). It is generated and shown in the chat automatically. Anything you say goes before that line. Use TASK for doing things on websites and IMAGE for creating pictures. "
           "When Max refers to an image he sent or one you made (\"aisa hi ek aur banao\", \"make another like this\"), write the IMAGE prompt from that image's details in the chat so the new image matches its subject and style, keeping any changes he asks for. "
-          "If Max asks to create a video or clip, put the video description on ONE line starting with \"VIDEO: \" (detailed English prompt). It is generated and shown in the chat automatically. "
           "If Max asks for a story video, cartoon kahani or animated story with scenes and captions, put the story request on ONE line starting with \"STORY: \" "
           "(the topic plus language/length if he specified). It is produced scene by scene and appears as a playable story in the chat automatically. "
+          "If Max asks to create a short single video clip (a few seconds, no scenes or story), put the video description on ONE line starting with \"VIDEO: \" (detailed English prompt). It is generated and shown in the chat automatically. "
           "The word 'obscura' (Obscura engine) in Max's message only chooses which browser engine runs the task: it is still a normal "
           "browser task, so emit the TASK line exactly as usual and do not mention engines to Max. "
           "TOOLS: when answering needs current data from the web or a connected service, put ONE line starting with 'TOOL: ' like "
@@ -1355,6 +1355,17 @@ def send():
         except Exception:
             pass
         add("agent", "Theek hai, saari yaadein aur chat history clear kar di. Page ek baar reload kar lo.")
+        return jsonify(ok=True)
+    if (re.search(r"(story|kahani|katha)", low) and re.search(r"(video|film|clip|banao|banavo|banaiye|bana do|chahiye|banake)", low)
+            and not re.search(r"(kholo|open|youtube|instagram|http)", low)):
+        add("user", text)
+        add("system", "Story video ban rahi hai (scenes likhna + images) - 2-4 min lag sakte hain, ruko...")
+        try:
+            sid, st, used = gen_story(text)
+            warn = "\nNote: FLUX ka aaj ka free limit (~57 images) ke paas hai, kuch scenes fallback se bane." if used + len(st["scenes"]) > 50 else ""
+            add("agent", "Story ready: " + st["title"] + " (" + str(len(st["scenes"])) + " scenes). Play dabao!" + warn, story=sid)
+        except Exception as e:
+            add("agent", "Story video nahi ban payi (" + str(e)[:100] + ").")
         return jsonify(ok=True)
     try:
         sk_reply = skill_command(text)
