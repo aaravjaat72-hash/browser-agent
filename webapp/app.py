@@ -621,6 +621,19 @@ def prune_jobs():
         if STATE.get("job") != x:
             JOBS.pop(x, None)
 
+
+def reap_stale():
+    """Mark jobs with no runner event for 12 min as done; returns reaped task names."""
+    reaped = []
+    with LOCK:
+        for x, s in JOBS.items():
+            if s["status"] != "done" and time.time() - s.get("t", 0) > 720:
+                s["status"] = "done"; s["ask"] = None
+                reaped.append(s["task"][:60])
+                if STATE.get("job") == x:
+                    STATE["job"] = next((y for y, o in JOBS.items() if o["status"] != "done"), None)
+    return reaped
+
 DB = sqlite3.connect(os.path.join(HERE, "memory.db"), check_same_thread=False)
 DB.execute("CREATE TABLE IF NOT EXISTS messages(i INTEGER PRIMARY KEY, role TEXT, text TEXT, shot INTEGER, t INTEGER)")
 DB.execute("CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT)")
@@ -1106,6 +1119,8 @@ def handle(text):
     if not task:
         add("agent", reply.strip()); return
     if pre: add("agent", pre)
+    for t in reap_stale():
+        add("system", "Job timeout (no event 12 min): " + t)
     with LOCK:
         prune_jobs()
         running = running_jobs()
@@ -1381,6 +1396,7 @@ def job_event(job):
     d = request.get_json(force=True)
     k, t = d.get("kind"), d.get("text", "")
     j = JOBS[job]
+    j["t"] = time.time()
     if k == "shot" and d.get("image"):
         import base64
         with LOCK:
