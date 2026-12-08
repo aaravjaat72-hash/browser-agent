@@ -1,0 +1,40 @@
+<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><title>Browser agent</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui;background:#111;color:#eee;display:flex;flex-direction:column;height:100vh}
+header{padding:8px 12px;background:#1c1c1e;display:flex;justify-content:space-between;align-items:center}
+#main{flex:1;display:flex;flex-direction:column;overflow:hidden}
+#prev{background:#000;text-align:center;max-height:45vh;overflow:auto;position:relative}
+#prev img{max-width:100%;display:block;margin:auto;cursor:crosshair}
+#bar{display:none;padding:6px;background:#2a1f00;gap:6px;flex-wrap:wrap}#bar.on{display:flex}
+#bar input{flex:1;min-width:120px}button,input{padding:8px;border-radius:8px;border:1px solid #444;background:#222;color:#eee}
+button.p{background:#2f6fed;border:0}
+#chat{flex:1;overflow:auto;padding:10px}.m{margin:6px 0;padding:8px 10px;border-radius:10px;max-width:92%;white-space:pre-wrap;word-break:break-word}
+.user{background:#2f6fed;margin-left:auto}.agent{background:#2c2c2e}.system{color:#9a9a9a;font-size:13px}
+#in{display:flex;gap:6px;padding:8px;background:#1c1c1e}#in input{flex:1}
+</style>
+<header><b>Browser agent</b><span id=st>idle</span><form method=post action=/logout style="margin:0"><button>Log out</button></form></header>
+<div id=main>
+<div id=prev style="display:none"><img id=img alt="live preview"></div>
+<div id=bar><span id=why style="width:100%"></span>
+<input id=txt placeholder="type text or yes/no"><button onclick="ctl({type:'type',text:v()})">Type</button>
+<button onclick="ctl({type:'key',key:'Enter'})">Enter</button><button onclick="ctl({type:'key',key:'Backspace'})">Back</button>
+<button onclick="ctl({type:'scroll',dy:-400})">Up</button><button onclick="ctl({type:'scroll',dy:400})">Down</button>
+<button class=p onclick="ctl({type:'resume',text:v()})">Continue</button></div>
+<div id=chat></div>
+<div id=in><input id=msg placeholder="What should I do in the browser?" onkeydown="if(event.key=='Enter')send()">
+<button class=p onclick=send()>Send</button><button onclick="ctl({type:'pause'})">Take over</button><button onclick="ctl({type:'stop'})">Stop</button></div></div>
+<script>
+const CSRF="{{csrf}}";let since=0,shotN=0;const $=i=>document.getElementById(i);
+const v=()=>{const x=$('txt').value;$('txt').value='';return x};
+async function api(p,b){const r=await fetch(p,{method:b?'POST':'GET',headers:{'Content-Type':'application/json','X-CSRF':CSRF},body:b?JSON.stringify(b):undefined});if(r.status==401)location='/login';return r}
+async function send(){const t=$('msg').value.trim();if(!t)return;$('msg').value='';const r=await api('/api/send',{text:t});if(!r.ok){const j=await r.json();add('system',j.error||'error')}}
+function ctl(c){api('/api/control',c)}
+function add(role,text){const d=document.createElement('div');d.className='m '+role;d.textContent=text;$('chat').appendChild(d);$('chat').scrollTop=1e9}
+$('img').onclick=e=>{const r=e.target.getBoundingClientRect();const x=(e.clientX-r.left)/r.width*1280,y=(e.clientY-r.top)/r.height*800;ctl({type:'click',x:x,y:y})};
+async function poll(){try{const j=await (await api('/api/state?since='+since)).json();
+j.messages.forEach(m=>{since=m.i;add(m.role,m.text)});$('st').textContent=j.status;
+const asking=j.status=='asking'||j.status=='running';$('bar').className=j.status=='asking'?'on':'';$('why').textContent=j.ask||'';
+if(j.shot_n!=shotN){shotN=j.shot_n;$('prev').style.display='block';$('img').src='/api/shot?'+shotN}
+}catch(e){}setTimeout(poll,1500)}
+poll();
+</script>

@@ -1,0 +1,187 @@
+"""Private web chat for the browser agent. Login protected. Relays tasks to GitHub Actions and shows the live preview.
+Config comes from config.json (not committed): user, pw_hash (scrypt, "salt$hash" hex), session_secret, job_secret, gh_token, repo."""
+import os, json, time, uuid, hmac, hashlib, secrets, threading, urllib.request
+from flask import Flask, request, jsonify, session, redirect, render_template, Response, abort
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CFG = json.load(open(os.environ.get("CONFIG", os.path.join(HERE, "config.json"))))
+app = Flask(__name__)
+app.secret_key = CFG["session_secret"]
+app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax", SESSION_COOKIE_SECURE=True,
+                  MAX_CONTENT_LENGTH=2_000_000, PERMANENT_SESSION_LIFETIME=7 * 24 * 3600)
+LOCK = threading.Lock()
+STATE = {"messages": [], "job": None, "shot": None, "shot_n": 0, "ask": None, "cmds": [], "status": "idle", "n": 0}
+FAILS = {}
+
+
+def check_pw(pw):
+    salt, h = CFG["pw_hash"].split("$")
+    d = hashlib.scrypt(pw.encode(), salt=bytes.fromhex(salt), n=2**14, r=8, p=1, dklen=32).hex()
+    return hmac.compare_digest(d, h)
+
+
+def authed():
+    return session.get("ok") is True
+
+
+def need_login(f):
+    def w(*a, **k):
+        if not authed():
+            return (jsonify(error="login"), 401) if request.path.startswith("/api/") else redirect("/login")
+        return f(*a, **k)
+    w.__name__ = f.__name__
+    return w
+
+
+def csrf_ok():
+    return hmac.compare_digest(request.headers.get("X-CSRF", ""), session.get("csrf", "x"))
+
+
+def add(role, text):
+    with LOCK:
+        STATE["n"] += 1
+        STATE["messages"].append({"i": STATE["n"], "role": role, "text": text, "t": int(time.time())})
+        STATE["messages"] = STATE["messages"][-200:]
+
+
+@app.after_request
+def hdr(r):
+    r.headers["X-Frame-Options"] = "DENY"; r.headers["X-Content-Type-Options"] = "nodeny" if False else "nosniff"
+    r.headers["Cache-Control"] = "no-store"; r.headers["Referrer-Policy"] = "no-referrer"
+    return r
+
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    ip = request.headers.get("X-Forwarded-For", request.remote_addr or "").split(",")[0].strip()
+    now = time.time()
+    FAILS[ip] = [t for t in FAILS.get(ip, []) if now - t < 600]
+    if request.method == "POST":
+        if len(FAILS[ip]) >= 5:
+            return render_template("login.html", err="Too many tries. Wait 10 minutes."), 429
+        if hmac.compare_digest(request.form.get("user", ""), CFG["user"]) and check_pw(request.form.get("password", "")):
+            session.clear(); session.permanent = True; session["ok"] = True; session["csrf"] = secrets.token_hex(16)
+            return redirect("/")
+        FAILS[ip].append(now); time.sleep(1)
+        return render_template("login.html", err="Wrong username or password."), 401
+    return render_template("login.html", err="")
+
+
+@app.route("/logout", methods=["POST"])
+def logout():
+    session.clear(); return redirect("/login")
+
+
+@app.route("/")
+@need_login
+def index():
+    return render_template("index.html", csrf=session["csrf"])
+
+
+def dispatch(job_id, task, history):
+    body = json.dumps({"ref": "main", "inputs": {"job_id": job_id, "task": task[:4000], "history": history[-6000:]}}).encode()
+    req = urllib.request.Request(f"https://api.github.com/repos/{CFG['repo']}/actions/workflows/task.yml/dispatches", body,
+                                 {"Authorization": "Bearer " + CFG["gh_token"], "Accept": "application/vnd.github+json"}, method="POST")
+    urllib.request.urlopen(req, timeout=30).read()
+
+
+@app.route("/api/send", methods=["POST"])
+@need_login
+def send():
+    if not csrf_ok(): abort(403)
+    text = (request.json or {}).get("text", "").strip()
+    if not text: return jsonify(error="empty"), 400
+    with LOCK:
+        busy = STATE["job"] and STATE["status"] not in ("idle", "done")
+    if busy: return jsonify(error="A task is already running. Stop it first."), 409
+    hist = "\n".join(f"{m['role']}: {m['text']}" for m in STATE["messages"] if m["role"] in ("user", "agent"))
+    job = uuid.uuid4().hex[:12]
+    add("user", text)
+    with LOCK:
+        STATE.update(job=job, status="starting", ask=None, cmds=[], shot=None)
+    try:
+        dispatch(job, text, hist)
+    except Exception as e:
+        with LOCK: STATE["status"] = "idle"
+        add("system", "Could not start the job: " + str(e)[:150]); return jsonify(error="dispatch failed"), 502
+    add("system", "Starting the browser (first start takes 1-2 minutes)...")
+    return jsonify(ok=True)
+
+
+@app.route("/api/state")
+@need_login
+def state():
+    since = int(request.args.get("since", 0))
+    with LOCK:
+        return jsonify(messages=[m for m in STATE["messages"] if m["i"] > since], status=STATE["status"], ask=STATE["ask"],
+                       shot_n=STATE["shot_n"], job=STATE["job"])
+
+
+@app.route("/api/shot")
+@need_login
+def shot():
+    with LOCK: img = STATE["shot"]
+    if not img: abort(404)
+    return Response(img, mimetype="image/jpeg")
+
+
+@app.route("/api/control", methods=["POST"])
+@need_login
+def control():
+    if not csrf_ok(): abort(403)
+    c = request.json or {}
+    if c.get("type") not in ("click", "type", "key", "scroll", "resume", "pause", "stop", "goto"): abort(400)
+    keep = {k: c[k] for k in ("type", "x", "y", "text", "key", "dy", "url") if k in c}
+    with LOCK:
+        STATE["cmds"].append(keep)
+        STATE["cmds"] = STATE["cmds"][-50:]
+        if c["type"] == "stop":
+            STATE["status"] = "stopping"
+    return jsonify(ok=True)
+
+
+def job_auth(job):
+    tok = request.headers.get("Authorization", "")
+    if not hmac.compare_digest(tok, "Bearer " + CFG["job_secret"]) or job != STATE.get("job"):
+        abort(403)
+
+
+@app.route("/job/<job>/event", methods=["POST"])
+def job_event(job):
+    job_auth(job)
+    d = request.get_json(force=True)
+    k, t = d.get("kind"), d.get("text", "")
+    if k == "shot" and d.get("image"):
+        import base64
+        with LOCK:
+            STATE["shot"] = base64.b64decode(d["image"]); STATE["shot_n"] += 1
+            if STATE["status"] in ("starting",): STATE["status"] = "running"
+    elif k == "status":
+        with LOCK:
+            if STATE["status"] in ("starting", "asking"): STATE["status"] = "running"
+            STATE["ask"] = None if STATE["status"] == "running" else STATE["ask"]
+        add("system", t)
+    elif k == "ask":
+        with LOCK: STATE["ask"] = t; STATE["status"] = "asking"
+        add("system", "Needs you: " + t)
+    elif k == "answer":
+        with LOCK: STATE["status"] = "done"; STATE["ask"] = None
+        add("agent", t)
+    return jsonify(ok=True)
+
+
+@app.route("/job/<job>/commands")
+def job_cmds(job):
+    job_auth(job)
+    with LOCK:
+        c, STATE["cmds"] = STATE["cmds"], []
+        if any(x.get("type") == "resume" for x in c): STATE["status"] = "running"; STATE["ask"] = None
+    return jsonify(commands=c)
+
+
+@app.route("/healthz")
+def health(): return "ok"
+
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", "8000")), threaded=True)
