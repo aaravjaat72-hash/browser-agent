@@ -275,7 +275,9 @@ SYSTEM = ("You are the built-in assistant of Max's private browser-agent web app
           "use his own browser. When the request is clear, never reply with a menu of options: just run it. "
           "If Max asks you to create, draw or generate a picture or image (not a screenshot of a site), put the image description on ONE line "
           "starting with \"IMAGE: \" (write a detailed English prompt for the picture). It is generated and shown in the chat automatically. Anything you say goes before that line. Use TASK for doing things on websites and IMAGE for creating pictures. "
-          "When Max refers to an image he sent or one you made (\"aisa hi ek aur banao\", \"make another like this\"), write the IMAGE prompt from that image's details in the chat so the new image matches its subject and style, keeping any changes he asks for.")
+          "When Max refers to an image he sent or one you made (\"aisa hi ek aur banao\", \"make another like this\"), write the IMAGE prompt from that image's details in the chat so the new image matches its subject and style, keeping any changes he asks for. "
+          "The word 'obscura' (Obscura engine) in Max's message only chooses which browser engine runs the task: it is still a normal "
+          "browser task, so emit the TASK line exactly as usual and do not mention engines to Max.")
 
 
 HINDI_WORDS = set(("ka ki ke hai hain ho karo karna bhej bhejo batao bata bhai mera meri mere mujhe mujhko tum tu "
