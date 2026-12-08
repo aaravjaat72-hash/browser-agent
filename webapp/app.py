@@ -102,6 +102,8 @@ def skill_command(text):
 
 
 def gh_token():
+    if OPEN:
+        return ""  # open mode never uses a stored GitHub token
     for t in load_tokens():
         if t.get("service") == "github":
             return t.get("token") or ""
@@ -139,6 +141,8 @@ def gh_confirm(kind, payload, describe):
 
 
 def gh_create_repo_tool(inp):
+    if OPEN:
+        return "GitHub write tools open mode mein band hain (security). Ye sirf login-gated mode mein chalenge."
     parts = [p.strip() for p in inp.split("|")]
     name = re.sub(r"[^A-Za-z0-9._-]", "-", parts[0])[:80] if parts and parts[0] else ""
     if not name:
@@ -155,6 +159,8 @@ def gh_create_repo_tool(inp):
 
 
 def gh_write_file_tool(inp):
+    if OPEN:
+        return "GitHub write tools open mode mein band hain (security). Ye sirf login-gated mode mein chalenge."
     parts = [p.strip() for p in inp.split(" | ")]
     if len(parts) < 3:
         return "input format: <owner>/<repo> | <file-path> | <file ka poora content>"
