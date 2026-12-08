@@ -133,7 +133,7 @@ def add(role, text, shot=None, data=None):
 
 @app.after_request
 def hdr(r):
-    r.headers["X-Frame-Options"] = "DENY"; r.headers["X-Content-Type-Options"] = "nodeny" if False else "nosniff"
+    r.headers["X-Frame-Options"] = "SAMEORIGIN"; r.headers["X-Content-Type-Options"] = "nodeny" if False else "nosniff"
     r.headers["Cache-Control"] = "no-store"; r.headers["Referrer-Policy"] = "no-referrer"
     return r
 
