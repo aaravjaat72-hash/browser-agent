@@ -370,8 +370,17 @@ def handle(text):
             task = line.split(":", 1)[1].strip(); break
         if u.startswith("IMAGE:"):
             image = line.split(":", 1)[1].strip(); break
-    marker = "TASK:" if task else ("IMAGE:" if image else None)
-    pre = reply[:reply.upper().rfind(marker)].strip() if marker else None
+    pre = None
+    if not task and not image:
+        lines = reply.splitlines()
+        for i, ln in enumerate(lines):
+            if ln.strip()[:6].lower() == "on it:":
+                task = ln.split(":", 1)[1].strip()
+                pre = "\n".join(lines[:i]).strip() or None
+                break
+    if (task or image) and pre is None and ("TASK:" in reply.upper() or "IMAGE:" in reply.upper()):
+        marker = "TASK:" if task else "IMAGE:"
+        pre = reply[:reply.upper().rfind(marker)].strip() or None
     if image:
         if pre: add("agent", pre)
         try:
