@@ -5,6 +5,7 @@ on:
       job_id: { description: "job id from the web app", required: true }
       task: { description: "task", required: true }
       history: { description: "recent chat", required: false, default: "" }
+      engine: { description: "chromium or obscura", required: false, default: "chromium" }
 run-name: "job ${{ inputs.job_id }}"
 permissions:
   contents: read
@@ -17,6 +18,17 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: "3.12", cache: pip }
       - run: pip install playwright && python -m playwright install --with-deps chromium
+        if: inputs.engine != 'obscura'
+      - name: Start Obscura engine
+        if: inputs.engine == 'obscura'
+        run: |
+          pip install playwright
+          curl -sLO https://github.com/h4ckf0r0day/obscura/releases/latest/download/obscura-x86_64-linux.tar.gz
+          tar xzf obscura-x86_64-linux.tar.gz
+          ./obscura serve --port 9222 &
+          for i in $(seq 1 30); do curl -s localhost:9222/json/version > /dev/null && break || sleep 1; done
+          curl -s localhost:9222/json/version
+          echo "OBSCURA_CDP=1" >> $GITHUB_ENV
       - name: Run agent
         env:
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
@@ -24,6 +36,7 @@ jobs:
           JOB_SECRET: ${{ secrets.JOB_SECRET }}
           SITE_SECRETS: ${{ secrets.SITE_SECRETS }}
           VISION_MODEL: ${{ vars.VISION_MODEL }}
+          ENGINE: ${{ inputs.engine }}
           JOB_ID: ${{ inputs.job_id }}
           TASK: ${{ inputs.task }}
           HISTORY: ${{ inputs.history }}

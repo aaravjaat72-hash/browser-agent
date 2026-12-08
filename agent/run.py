@@ -113,8 +113,14 @@ def main(task, history):
         hist.append({"role": "user", "content": "Earlier chat (context only): " + history[-3000:]})
     hist.append({"role": "user", "content": "TASK: " + task})
     with sync_playwright() as p:
-        b = p.chromium.launch()
-        page = b.new_context(viewport={"width": 1280, "height": 800}).new_page()
+        if os.environ.get("OBSCURA_CDP"):
+            post("status", "Connecting to Obscura engine")
+            b = p.chromium.connect_over_cdp("http://127.0.0.1:9222")
+            ctx = b.contexts[0] if b.contexts else b.new_context(viewport={"width": 1280, "height": 800})
+            page = ctx.new_page()
+        else:
+            b = p.chromium.launch()
+            page = b.new_context(viewport={"width": 1280, "height": 800}).new_page()
         post("status", "Browser started")
         try:
             SECRETS.update(http(f"{APP}/job/{JOB_ID}/secrets", headers={"Authorization": "Bearer " + JOB_SECRET}, timeout=20).get("secrets", {}))

@@ -201,7 +201,8 @@ def index():
 
 
 def dispatch(job_id, task, history):
-    body = json.dumps({"ref": "main", "inputs": {"job_id": job_id, "task": task[:4000], "history": history[-6000:]}}).encode()
+    engine = "obscura" if "obscura" in task.lower() else "chromium"
+    body = json.dumps({"ref": "main", "inputs": {"job_id": job_id, "task": task[:4000], "history": history[-6000:], "engine": engine}}).encode()
     req = urllib.request.Request(f"https://api.github.com/repos/{CFG['repo']}/actions/workflows/task.yml/dispatches", body,
                                  {"Authorization": "Bearer " + CFG["gh_token"], "Accept": "application/vnd.github+json"}, method="POST")
     urllib.request.urlopen(req, timeout=30).read()
@@ -399,7 +400,7 @@ def handle(text):
         with LOCK: STATE["status"] = "idle"
         add("system", "Could not start the job: " + str(e)[:150]); return
     with LOCK: DAY["n"] += 1
-    add("agent", "On it: " + task[:300])
+    add("agent", "On it (Obscura engine): " + task[:300] if "obscura" in task.lower() else "On it: " + task[:300])
     add("system", "Starting the browser (first start takes 1-2 minutes)...")
 
 
