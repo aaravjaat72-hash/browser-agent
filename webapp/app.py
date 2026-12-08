@@ -624,11 +624,12 @@ def csrf_ok():
     return OPEN or hmac.compare_digest(request.headers.get("X-CSRF", ""), session.get("csrf", "x"))
 
 
-def add(role, text, shot=None, data=None):
+def add(role, text, shot=None, data=None, vid=None):
     with LOCK:
         STATE["n"] += 1
         m = {"i": STATE["n"], "role": role, "text": text, "t": int(time.time())}
         if shot: m["shot"] = shot
+        if vid: m["vid"] = vid
         if data: m["data"] = data
         STATE["messages"].append(m)
         STATE["messages"] = STATE["messages"][-200:]
@@ -707,6 +708,37 @@ def store_shot(img):
         return STATE["shot_id"]
 
 
+def store_vid(data):
+    with LOCK:
+        STATE.setdefault("vid_id", 0)
+        STATE.setdefault("vids", {})
+        STATE["vid_id"] += 1
+        STATE["vids"][STATE["vid_id"]] = data
+        while len(STATE["vids"]) > 6:
+            del STATE["vids"][min(STATE["vids"])]
+        return STATE["vid_id"]
+
+
+def pollinations_token():
+    for t in load_tokens():
+        if t.get("service") == "pollinations":
+            return t.get("token") or ""
+    return ""
+
+
+def gen_video(prompt):
+    tok = pollinations_token()
+    if not tok:
+        raise ValueError("video abhi setup nahi hui (Pollinations key pending)")
+    url = ("https://gen.pollinations.ai/video/" + urllib.parse.quote(prompt[:500]) +
+           "?model=alibaba/wan-2.2-fast&duration=4")
+    req = urllib.request.Request(url, headers={"Authorization": "Bearer " + tok, "User-Agent": "nova"})
+    data = urllib.request.urlopen(req, timeout=300).read()
+    if len(data) < 10000 or data[:8].lstrip()[:1] == b"{":
+        raise ValueError("video service ne error diya")
+    return data
+
+
 def enhance_image_prompt(p):
     try:
         out = nv_chat([{"role": "system", "content":
@@ -781,6 +813,7 @@ SYSTEM = ("You are the built-in assistant of Max's private browser-agent web app
           "If Max asks you to create, draw or generate a picture or image (not a screenshot of a site), put the image description on ONE line "
           "starting with \"IMAGE: \" (write a detailed English prompt for the picture). It is generated and shown in the chat automatically. Anything you say goes before that line. Use TASK for doing things on websites and IMAGE for creating pictures. "
           "When Max refers to an image he sent or one you made (\"aisa hi ek aur banao\", \"make another like this\"), write the IMAGE prompt from that image's details in the chat so the new image matches its subject and style, keeping any changes he asks for. "
+          "If Max asks to create a video or clip, put the video description on ONE line starting with \"VIDEO: \" (detailed English prompt). It is generated and shown in the chat automatically. "
           "The word 'obscura' (Obscura engine) in Max's message only chooses which browser engine runs the task: it is still a normal "
           "browser task, so emit the TASK line exactly as usual and do not mention engines to Max. "
           "TOOLS: when answering needs current data from the web or a connected service, put ONE line starting with 'TOOL: ' like "
@@ -957,13 +990,15 @@ def handle(text):
                         "Tool ne yeh bataya:\n" + result[:800]
         except Exception as e:
             reply = "Tool chalane me dikkat aayi (" + str(e)[:80] + "). Seedha jawab deta hoon: " + reply.replace("TOOL:", "").strip()[:200]
-    task = image = None
+    task = image = video = None
     for line in reply.splitlines():
         u = line.strip().upper()
         if u.startswith("TASK:"):
             task = line.split(":", 1)[1].strip(); break
         if u.startswith("IMAGE:"):
             image = line.split(":", 1)[1].strip(); break
+        if u.startswith("VIDEO:"):
+            video = line.split(":", 1)[1].strip(); break
     pre = None
     if not task and not image:
         lines = reply.splitlines()
@@ -972,9 +1007,16 @@ def handle(text):
                 task = ln.split(":", 1)[1].strip()
                 pre = "\n".join(lines[:i]).strip() or None
                 break
-    if (task or image) and pre is None and ("TASK:" in reply.upper() or "IMAGE:" in reply.upper()):
-        marker = "TASK:" if task else "IMAGE:"
+    if (task or image or video) and pre is None and ("TASK:" in reply.upper() or "IMAGE:" in reply.upper() or "VIDEO:" in reply.upper()):
+        marker = "TASK:" if task else ("IMAGE:" if image else "VIDEO:")
         pre = reply[:reply.upper().rfind(marker)].strip() or None
+    if video:
+        if pre: add("agent", pre)
+        try:
+            add("agent", "", vid=store_vid(gen_video(video)))
+        except Exception as e:
+            add("agent", "Video nahi ban payi (" + str(e)[:100] + ").")
+        return
     if image:
         if pre: add("agent", pre)
         try:
@@ -1338,6 +1380,14 @@ def owner_key():
     r.set_cookie("nova_admin", request.args.get("key", ""), max_age=90 * 24 * 3600,
                  httponly=True, samesite="Lax", secure=True)
     return r
+
+
+@app.route("/api/vid/<int:vid>")
+@need_login
+def api_vid(vid):
+    data = STATE.get("vids", {}).get(vid)
+    if not data: abort(404)
+    return Response(data, mimetype="video/mp4")
 
 
 @app.route("/healthz")
