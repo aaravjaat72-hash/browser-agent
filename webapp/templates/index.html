@@ -1,40 +1,111 @@
-<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><title>Browser agent</title>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#050707">
+<title>Nova — AI Chat</title>
 <style>
-*{box-sizing:border-box}body{margin:0;font-family:system-ui;background:#111;color:#eee;display:flex;flex-direction:column;height:100vh}
-header{padding:8px 12px;background:#1c1c1e;display:flex;justify-content:space-between;align-items:center}
-#main{flex:1;display:flex;flex-direction:column;overflow:hidden}
-#prev{background:#000;text-align:center;max-height:45vh;overflow:auto;position:relative}
-#prev img{max-width:100%;display:block;margin:auto;cursor:crosshair}
-#bar{display:none;padding:6px;background:#2a1f00;gap:6px;flex-wrap:wrap}#bar.on{display:flex}
-#bar input{flex:1;min-width:120px}button,input{padding:8px;border-radius:8px;border:1px solid #444;background:#222;color:#eee}
-button.p{background:#2f6fed;border:0}
-#chat{flex:1;overflow:auto;padding:10px}.m{margin:6px 0;padding:8px 10px;border-radius:10px;max-width:92%;white-space:pre-wrap;word-break:break-word}
-.user{background:#2f6fed;margin-left:auto}.agent{background:#2c2c2e}.system{color:#9a9a9a;font-size:13px}
-#in{display:flex;gap:6px;padding:8px;background:#1c1c1e}#in input{flex:1}
+:root{color-scheme:dark;--bg:#050707;--panel:#111515;--line:rgba(255,255,255,.12);--muted:#899392;--cyan:#14d8c5;--blue:#2878ff}
+*{box-sizing:border-box}
+html,body{margin:0;width:100%;height:100%;background:var(--bg);color:#f4f8f7;font-family:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif}
+body{overflow:hidden}
+button,input{font:inherit}
+button{color:inherit;cursor:pointer;-webkit-tap-highlight-color:transparent}
+.app{height:100dvh;min-height:500px;max-width:100%;display:flex;flex-direction:column;position:relative;overflow:hidden;background:radial-gradient(ellipse at 50% 36%,rgba(0,190,174,.075),transparent 34%),#050707}
+.app:before,.app:after{content:"";position:absolute;pointer-events:none;width:125%;height:260px;left:-12%;border:1px solid rgba(0,220,199,.10);border-radius:50%;transform:rotate(15deg);filter:blur(.2px)}
+.app:before{top:110px;box-shadow:0 0 55px rgba(0,220,199,.035),inset 0 0 40px rgba(0,220,199,.025)}
+.app:after{bottom:-195px;left:-35%;transform:rotate(18deg);height:330px;background:linear-gradient(15deg,rgba(0,180,165,.09),transparent 65%);border-color:rgba(0,220,199,.07)}
+.header{height:70px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 5.5%;z-index:2}
+.round{min-width:49px;height:49px;border-radius:25px;border:1px solid var(--line);background:rgba(255,255,255,.055);display:flex;align-items:center;justify-content:center;gap:6px;padding:0 14px;backdrop-filter:blur(12px);font-size:13px;font-weight:650}
+.round svg{width:21px;height:21px;stroke:#f4f8f7;fill:none;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.round.stop{border-color:rgba(255,90,90,.4);color:#ff8a8a}.round.stop svg{stroke:#ff8a8a}
+.brand{display:flex;align-items:center;gap:10px;font-size:15px;font-weight:650;letter-spacing:.2px}
+.brand-mark{width:33px;height:33px;border-radius:11px;display:grid;place-items:center;color:var(--cyan);background:rgba(20,216,197,.09);border:1px solid rgba(20,216,197,.22);font-size:21px}
+#st{font-size:11px;color:var(--muted);font-weight:600;margin-left:4px}
+.main{position:relative;z-index:1;flex:1;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:12px 6.5% 14px;overflow:auto}
+.welcome{width:100%;max-width:620px;text-align:center;margin:auto 0}
+.orbit{width:112px;height:112px;margin:0 auto 27px;position:relative;display:grid;place-items:center}
+.orbit:before,.orbit:after{content:"";position:absolute;border:1px solid rgba(20,216,197,.25);border-radius:50%;width:145px;height:48px;transform:rotate(-18deg)}
+.orbit:after{transform:rotate(28deg);width:132px;height:42px;border-color:rgba(20,216,197,.13)}
+.logo{font-size:66px;line-height:1;color:var(--cyan);text-shadow:0 0 22px rgba(20,216,197,.48);z-index:1}
+h1{font-size:clamp(29px,7vw,42px);line-height:1.15;letter-spacing:-1.3px;margin:0 0 11px;font-weight:720}
+h1 span{color:var(--cyan)}
+.subtitle{font-size:clamp(16px,4.1vw,21px);color:#98a5a4;margin:0 0 34px;line-height:1.4}
+.suggestions{display:grid;grid-template-columns:1fr 1fr;gap:12px;width:100%;max-width:560px;margin:0 auto}
+.suggestion{min-height:67px;border:1px solid rgba(255,255,255,.13);border-radius:19px;background:linear-gradient(145deg,rgba(255,255,255,.065),rgba(255,255,255,.025));display:flex;align-items:center;text-align:left;padding:10px 13px;gap:11px;transition:.18s ease}
+.suggestion:active{transform:scale(.98);background:rgba(20,216,197,.1)}
+.s-icon{width:35px;height:35px;flex:none;border-radius:12px;display:grid;place-items:center;background:rgba(20,216,197,.1);color:var(--cyan);font-size:19px}
+.suggestion:nth-child(2) .s-icon{color:#a27aff;background:rgba(143,98,255,.13)}
+.suggestion:nth-child(3) .s-icon{color:#54a9ff;background:rgba(58,143,255,.13)}
+.suggestion:nth-child(4) .s-icon{color:#4be0a0;background:rgba(45,210,143,.12)}
+.s-text{font-size:13px;font-weight:570;line-height:1.25;flex:1}
+.chevron{color:#8e9998;font-size:20px}
+#prev{display:none;width:100%;max-width:650px;background:#000;border:1px solid var(--line);border-radius:14px;overflow:hidden;margin-bottom:10px}
+#prev img{width:100%;display:block;cursor:crosshair}
+.conversation{display:none;width:100%;max-width:650px;align-self:center;flex-direction:column;gap:14px;padding:6px 0;margin:auto 0}
+.bubble{max-width:88%;padding:13px 16px;border-radius:19px;font-size:15px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}
+.bubble.user{align-self:flex-end;background:#173c3a;border:1px solid rgba(20,216,197,.22);border-bottom-right-radius:6px}
+.bubble.ai{align-self:flex-start;background:#151a1a;border:1px solid rgba(255,255,255,.09);border-bottom-left-radius:6px}
+.bubble.sys{align-self:center;background:transparent;border:0;color:var(--muted);font-size:12.5px;padding:2px 8px}
+#askbar{display:none;margin:0 auto 8px;width:100%;max-width:760px;border:1px solid rgba(20,216,197,.35);background:rgba(20,216,197,.08);border-radius:14px;padding:9px 14px;font-size:13.5px;color:#bff3ec}
+.composer-area{position:relative;z-index:3;flex:none;padding:10px 4.2% max(15px,env(safe-area-inset-bottom))}
+.composer{min-height:60px;width:100%;max-width:760px;margin:0 auto;border-radius:32px;border:1px solid rgba(255,255,255,.17);background:rgba(25,28,28,.94);box-shadow:0 8px 35px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.04);display:flex;align-items:center;gap:9px;padding:6px 8px 6px 18px;backdrop-filter:blur(20px)}
+#message{min-width:0;flex:1;border:0;outline:0;background:transparent;color:#fff;font-size:16px;height:44px}
+#message::placeholder{color:#a5afae}
+.send{width:45px;height:45px;flex:none;border:0;border-radius:50%;display:grid;place-items:center;background:var(--blue);box-shadow:0 0 22px rgba(40,120,255,.25)}
+.send svg{width:23px;height:23px;fill:none;stroke:white;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+@media(min-width:700px){.app{max-width:760px;margin:0 auto;border-left:1px solid #141a19;border-right:1px solid #141a19}.main{padding-left:8%;padding-right:8%}.header{padding-left:6%;padding-right:6%}.composer-area{padding-left:5%;padding-right:5%}}
+@media(max-height:680px){.orbit{width:80px;height:80px;margin-bottom:15px}.logo{font-size:52px}.subtitle{margin-bottom:20px}.suggestion{min-height:56px}.main{padding-top:4px;padding-bottom:8px}}
 </style>
-<header><b>Browser agent</b><span id=st>idle</span>{% if not open_mode %}<a href="settings" style="color:#eee;text-decoration:none;font-size:20px" title="Settings">&#9881;</a>{% endif %}{% if not open_mode %}<form method=post action=logout style="margin:0"><button>Log out</button></form>{% endif %}</header>
-<div id=main>
-<div id=prev style="display:none"><img id=img alt="live preview"></div>
-<div id=bar><span id=why style="width:100%"></span>
-<input id=txt placeholder="type text or yes/no"><button onclick="ctl({type:'type',text:v()})">Type</button>
-<button onclick="ctl({type:'key',key:'Enter'})">Enter</button><button onclick="ctl({type:'key',key:'Backspace'})">Back</button>
-<button onclick="ctl({type:'scroll',dy:-400})">Up</button><button onclick="ctl({type:'scroll',dy:400})">Down</button>
-<button class=p onclick="ctl({type:'resume',text:v()})">Continue</button></div>
-<div id=chat></div>
-<div id=in><input id=msg placeholder="Message... (while it asks you something, your reply goes to the browser)" onkeydown="if(event.key=='Enter')send()">
-<button class=p onclick=send()>Send</button><button onclick="ctl({type:'pause'})">Take over</button><button onclick="ctl({type:'stop'})">Stop</button></div></div>
+</head>
+<body>
+<div class="app">
+<header class="header">
+    <button class="round" id="takeover" title="Take over the browser"><svg viewBox="0 0 24 24"><path d="M9 11.5a5.5 5.5 0 1 1 11 0v6a2.5 2.5 0 0 1-5 0v-6M4 21l5-5"/></svg>Take over</button>
+    <div class="brand"><span class="brand-mark">✳</span><span>Nova AI</span><span id=st>idle</span></div>
+    <button class="round stop" id="stop" title="Stop the task"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>Stop</button>
+  </header>
+  <main class="main">
+    <div id=prev><img id=img alt="live browser preview"></div>
+    <section class="welcome" id="welcome">
+      <div class="orbit"><div class="logo">✳</div></div>
+      <h1>Hello, <span>there!</span></h1>
+      <p class="subtitle">What should the browser do today?</p>
+      <div class="suggestions">
+        <button class="suggestion" data-prompt="Open"><span class="s-icon">⌕</span><span class="s-text">Open a website</span><span class="chevron">›</span></button>
+        <button class="suggestion" data-prompt="Aaj ki job vacancies dhoondo:"><span class="s-icon">▧</span><span class="s-text">Find vacancies</span><span class="chevron">›</span></button>
+        <button class="suggestion" data-prompt="Search karke batao:"><span class="s-icon">✎</span><span class="s-text">Search the web</span><span class="chevron">›</span></button>
+        <button class="suggestion" data-prompt="Site ka summary do:"><span class="s-icon">‹/›</span><span class="s-text">Summarize a page</span><span class="chevron">›</span></button>
+      </div>
+    </section>
+    <section class="conversation" id="conversation" aria-live="polite"></section>
+  </main>
+  <div class="composer-area">
+    <div id=askbar></div>
+    <form class="composer" id="form">
+      <input id="message" placeholder="Message Nova..." autocomplete="off" aria-label="Message">
+      <button class="send" type="submit" aria-label="Send"><svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
+    </form>
+  </div>
+</div>
 <script>
 const CSRF="{{csrf}}";let since=0,shotN=0;const $=i=>document.getElementById(i);
-const v=()=>{const x=$('txt').value;$('txt').value='';return x};
-async function api(p,b){const r=await fetch(p,{method:b?'POST':'GET',headers:{'Content-Type':'application/json','X-CSRF':CSRF},body:b?JSON.stringify(b):undefined});if(r.status==401)location='login';return r}
-async function send(){const t=$('msg').value.trim();if(!t)return;$('msg').value='';const r=await api('api/send',{text:t});if(!r.ok){const j=await r.json();add('system',j.error||'error')}}
-function ctl(c){api('api/control',c)}
-function add(role,text){const d=document.createElement('div');d.className='m '+role;d.textContent=text;$('chat').appendChild(d);$('chat').scrollTop=1e9}
-$('img').onclick=e=>{const r=e.target.getBoundingClientRect();const x=(e.clientX-r.left)/r.width*1280,y=(e.clientY-r.top)/r.height*800;ctl({type:'click',x:x,y:y})};
+const welcome=$('welcome'),conversation=$('conversation'),input=$('message');
+function addBubble(text,kind){const el=document.createElement('div');el.className='bubble '+kind;el.textContent=text;conversation.appendChild(el);conversation.style.display='flex';welcome.style.display='none';const m=document.querySelector('.main');m.scrollTop=1e9;}
+document.querySelectorAll('.suggestion').forEach(btn=>btn.addEventListener('click',()=>{input.value=btn.dataset.prompt+' ';input.focus();}));
+async function api(p,b){const r=await fetch(p,{method:b?'POST':'GET',headers:{'Content-Type':'application/json','X-CSRF':CSRF},body:b?JSON.stringify(b):undefined});return r}
+$('form').addEventListener('submit',async e=>{e.preventDefault();const text=input.value.trim();if(!text)return;input.value='';const r=await api('api/send',{text});if(!r.ok){const j=await r.json();addBubble(j.error||'error','sys')}});
+$('takeover').addEventListener('click',()=>api('api/control',{type:'pause'}));
+$('stop').addEventListener('click',()=>api('api/control',{type:'stop'}));
+$('img').onclick=e=>{const r=e.target.getBoundingClientRect();const x=(e.clientX-r.left)/r.width*1280,y=(e.clientY-r.top)/r.height*800;api('api/control',{type:'click',x:x,y:y})};
 async function poll(){try{const j=await (await api('api/state?since='+since)).json();
-j.messages.forEach(m=>{since=m.i;add(m.role,m.text)});$('st').textContent=j.status;
-const asking=j.status=='asking'||j.status=='running';$('bar').className=j.status=='asking'?'on':'';$('why').textContent=j.ask||'';
+j.messages.forEach(m=>{since=m.i;addBubble(m.text,m.role=='system'?'sys':(m.role=='user'?'user':'ai'))});
+$('st').textContent=j.status;
+$('askbar').style.display=j.status=='asking'?'block':'none';$('askbar').textContent=j.ask?('Nova needs you: '+j.ask+' — type your answer below and send.'):'';
 if(j.shot_n!=shotN){shotN=j.shot_n;$('prev').style.display='block';$('img').src='api/shot?'+shotN}
 }catch(e){}setTimeout(poll,1500)}
 poll();
 </script>
+</body>
+</html>
