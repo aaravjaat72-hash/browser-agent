@@ -114,6 +114,94 @@ def gh_get(url):
     return urllib.request.urlopen(req, timeout=20).read()
 
 
+def gh_req(url, method="GET", payload=None, timeout=25):
+    body = json.dumps(payload).encode() if payload is not None else None
+    req = urllib.request.Request(url, body, {"Accept": "application/vnd.github+json", "User-Agent": "nova",
+                                             "Authorization": "Bearer " + gh_token(),
+                                             "Content-Type": "application/json"}, method=method)
+    return json.loads(urllib.request.urlopen(req, timeout=timeout).read())
+
+
+def gh_confirm(kind, payload, describe):
+    """Two-phase confirmation: first call parks the action and asks the model to get Max's yes;
+    the same call again within 10 min executes."""
+    try:
+        pend = json.loads(get_meta("gh_pending") or "{}")
+    except Exception:
+        pend = {}
+    if pend.get("kind") == kind and pend.get("payload") == payload and time.time() - pend.get("t", 0) < 600:
+        set_meta("gh_pending", "{}")
+        return None
+    set_meta("gh_pending", json.dumps({"kind": kind, "payload": payload, "t": time.time()}))
+    return ("CONFIRMATION NEEDED before I do this on GitHub: " + describe +
+            ". Ask Max to confirm in chat (haan/yes). When he confirms, call the SAME tool again "
+            "with the EXACT same input and it will run. Do not say it is done until then.")
+
+
+def gh_create_repo_tool(inp):
+    parts = [p.strip() for p in inp.split("|")]
+    name = re.sub(r"[^A-Za-z0-9._-]", "-", parts[0])[:80] if parts and parts[0] else ""
+    if not name:
+        return "input format: <repo-naam> | private/public | description (optional)"
+    vis = (parts[1].lower() if len(parts) > 1 else "private")
+    private = vis != "public"
+    desc = parts[2] if len(parts) > 2 else ""
+    gate = gh_confirm("create_repo", [name, private], "naya %s repo '%s' banana" % ("private" if private else "PUBLIC", name))
+    if gate:
+        return gate
+    r = gh_req("https://api.github.com/user/repos", "POST",
+               {"name": name, "private": private, "description": desc[:200], "auto_init": True})
+    return "Repo ban gaya: %s (%s) - %s" % (r["full_name"], "private" if r["private"] else "public", r["html_url"])
+
+
+def gh_write_file_tool(inp):
+    parts = [p.strip() for p in inp.split(" | ")]
+    if len(parts) < 3:
+        return "input format: <owner>/<repo> | <file-path> | <file ka poora content>"
+    repo, path, content = parts[0], parts[1].strip("/"), " | ".join(parts[2:])[:8000]
+    gate = gh_confirm("write_file", [repo, path, content[:500]],
+                      "'%s' mein file '%s' likhna/commit karna" % (repo, path))
+    if gate:
+        return gate
+    sha = None
+    try:
+        cur = gh_req("https://api.github.com/repos/%s/contents/%s" % (repo, urllib.parse.quote(path)))
+        sha = cur.get("sha")
+    except Exception:
+        pass
+    payload = {"message": "Update %s (via Nova)" % path,
+               "content": base64.b64encode(content.encode()).decode()}
+    if sha:
+        payload["sha"] = sha
+    r = gh_req("https://api.github.com/repos/%s/contents/%s" % (repo, urllib.parse.quote(path)), "PUT", payload)
+    return "File commit ho gayi: %s (%s) - %s" % (path, "updated" if sha else "new", (r.get("content") or {}).get("html_url", ""))
+
+
+def gh_list_files_tool(inp):
+    parts = inp.strip().strip("/").split("/", 2)
+    if len(parts) < 2:
+        return "input format: <owner>/<repo> ya <owner>/<repo>/<folder>"
+    repo = parts[0] + "/" + parts[1]
+    path = parts[2] if len(parts) > 2 else ""
+    items = gh_req("https://api.github.com/repos/%s/contents/%s" % (repo, urllib.parse.quote(path)))
+    if isinstance(items, dict):
+        return "- %s (%d bytes)" % (items["name"], items.get("size", 0))
+    return "\n".join("- %s%s (%s bytes)" % (i["name"], "/" if i["type"] == "dir" else "", i.get("size", 0))
+                      for i in items[:40]) or "(empty)"
+
+
+def gh_read_file_tool(inp):
+    p = inp.strip().strip("/")
+    parts = p.split("/", 2)
+    if len(parts) < 3:
+        return "input format: <owner>/<repo>/<file-path>"
+    repo, path = parts[0] + "/" + parts[1], parts[2]
+    r = gh_req("https://api.github.com/repos/%s/contents/%s" % (repo, urllib.parse.quote(path)))
+    if r.get("encoding") == "base64":
+        return base64.b64decode(r["content"]).decode("utf-8", "replace")[:3000]
+    return "(file content nahi mila)"
+
+
 def raw_url_for(inp):
     """Turn a GitHub repo/folder/blob/raw URL into candidate raw SKILL.md URLs."""
     u = inp.strip()
@@ -273,6 +361,14 @@ def run_tool(name, inp):
         return web_search_tool(inp)
     if name == "github":
         return github_tool(inp)
+    if name == "github_create_repo":
+        return gh_create_repo_tool(inp)
+    if name == "github_write_file":
+        return gh_write_file_tool(inp)
+    if name == "github_list_files":
+        return gh_list_files_tool(inp)
+    if name == "github_read_file":
+        return gh_read_file_tool(inp)
     for t in mcp_tools_cached():
         if t["name"] == name:
             try:
@@ -694,7 +790,11 @@ def llm_chat():
     skl_line = ("\nMax's custom skills - treat these as his standing instructions and follow them when relevant:\n" +
                 "\n".join("- %s: %s" % (s["name"], s["instructions"]) for s in skl)) if skl else ""
     tools = [{"name": "web_search", "desc": "search the public web (input: query)"},
-             {"name": "github", "desc": "look up things on GitHub / Max's repos (input: what to find)"}]
+             {"name": "github", "desc": "search GitHub / list Max's repos (input: what to find)"},
+             {"name": "github_create_repo", "desc": "create a repo (input: <naam> | private/public | description) - needs Max's confirmation"},
+             {"name": "github_write_file", "desc": "create/update a file and commit (input: <owner>/<repo> | <path> | <full content>) - needs Max's confirmation"},
+             {"name": "github_list_files", "desc": "list files in a repo/folder (input: <owner>/<repo>[/<folder>])"},
+             {"name": "github_read_file", "desc": "read a file from a repo (input: <owner>/<repo>/<path>)"}]
     tools += mcp_tools_cached()
     tools_line = "\nAvailable tools (use via the TOOL: line): " + "; ".join(
         "%s - %s" % (t["name"], t.get("desc", "")) for t in tools[:15])
