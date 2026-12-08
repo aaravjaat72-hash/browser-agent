@@ -67,8 +67,8 @@ def skill_command(text):
     m = re.match(r"(?i)^skill\s+add\s+([\w][\w -]{0,38}?)\s*[:\-]\s*(.+)$", t, re.S)
     if m:
         name, ins = m.group(1).strip().lower(), m.group(2).strip()[:800]
-        if len(load_skills()) >= 50 and not any(s["name"] == name for s in load_skills()):
-            return "Skill limit full hai (50). Pehle koi purani skill delete karo: 'skill delete <naam>'."
+        if len(load_skills()) >= 200 and not any(s["name"] == name for s in load_skills()):
+            return "Skill limit full hai (200). Pehle koi purani skill delete karo: 'skill delete <naam>'."
         DB.execute("INSERT INTO skills(name, instructions, enabled) VALUES(?,?,1) "
                    "ON CONFLICT(name) DO UPDATE SET instructions=excluded.instructions, enabled=1", (name, ins))
         DB.commit()
@@ -281,8 +281,8 @@ def skill_import(url):
     name = re.sub(r"[^\w -]", "", name)[:40].strip().lower() or "imported-skill"
     ins = ((desc + "\n") if desc else "") + body.strip()
     ins = ins[:5000]
-    if len(load_skills()) >= 50 and not any(s["name"] == name for s in load_skills()):
-        return "Skill limit full hai (50). Pehle koi purani skill delete karo."
+    if len(load_skills()) >= 200 and not any(s["name"] == name for s in load_skills()):
+        return "Skill limit full hai (200). Pehle koi purani skill delete karo."
     DB.execute("INSERT INTO skills(name, instructions, enabled) VALUES(?,?,1) "
                "ON CONFLICT(name) DO UPDATE SET instructions=excluded.instructions, enabled=1", (name, ins))
     DB.commit()
