@@ -1352,6 +1352,87 @@ def save_sessions(cookies):
     except Exception: pass
     return len(keep)
 
+
+
+PUSH_PATH = os.path.join(HERE, "pushsub.json")
+
+def save_cfg():
+    try:
+        json.dump(CFG, open(os.environ.get("CONFIG", os.path.join(HERE, "config.json")), "w"), indent=1)
+    except Exception:
+        pass
+
+def vapid_keys():
+    if not CFG.get("vapid_private"):
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from cryptography.hazmat.primitives import serialization
+        pk = ec.generate_private_key(ec.SECP256R1())
+        priv = pk.private_numbers().private_value.to_bytes(32, "big")
+        pub = pk.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+        CFG["vapid_private"] = _b64.urlsafe_b64encode(priv).decode().rstrip("=")
+        CFG["vapid_public"] = _b64.urlsafe_b64encode(pub).decode().rstrip("=")
+        save_cfg()
+    return CFG["vapid_private"], CFG["vapid_public"]
+
+def load_pushsub():
+    try:
+        return json.load(open(PUSH_PATH))
+    except Exception:
+        return None
+
+def notify_push(title, body, url):
+    sub = load_pushsub()
+    if not sub: return "no-subscriber"
+    try:
+        from pywebpush import webpush
+    except Exception:
+        print("push: pywebpush not installed"); return "no-pywebpush"
+    priv, _ = vapid_keys()
+    try:
+        r = webpush(subscription_info={"endpoint": sub["endpoint"], "keys": sub["keys"]},
+                    data=json.dumps({"title": title, "body": body, "url": url}),
+                    vapid_private_key=priv, vapid_claims={"sub": "mailto:nova@altare.local"}, ttl=300)
+        print("push sent:", r.status_code)
+        return r.status_code
+    except Exception as e:
+        code = getattr(getattr(e, "response", None), "status_code", None)
+        print("push failed:", code, str(e)[:120])
+        if code in (404, 410):
+            try: os.remove(PUSH_PATH)
+            except Exception: pass
+        return code or "err"
+
+
+@app.route("/api/push/pubkey")
+def push_pubkey():
+    return jsonify(key=vapid_keys()[1])
+
+@app.route("/api/push/subscribe", methods=["POST"])
+def push_subscribe():
+    if not csrf_ok(): abort(403)
+    d = request.get_json(force=True)
+    if not isinstance(d, dict) or not d.get("endpoint", "").startswith("https://") or not isinstance(d.get("keys"), dict):
+        abort(400)
+    if os.path.exists(PUSH_PATH):
+        return jsonify(ok=False, err="linked"), 403  # first subscriber is the owner device
+    sub = {"endpoint": d["endpoint"][:500], "keys": {"p256dh": str(d["keys"].get("p256dh", ""))[:200], "auth": str(d["keys"].get("auth", ""))[:100]},
+           "base": request.host_url.rstrip("/")}
+    if not sub["keys"]["p256dh"] or not sub["keys"]["auth"]: abort(400)
+    json.dump(sub, open(PUSH_PATH, "w"))
+    try: os.chmod(PUSH_PATH, 0o600)
+    except Exception: pass
+    return jsonify(ok=True)
+
+@app.route("/sw.js")
+def service_worker():
+    js = """self.addEventListener('push',function(e){var d={};try{d=e.data.json()}catch(x){}
+e.waitUntil(self.registration.showNotification(d.title||'Nova',{body:d.body||'',icon:'/static/icon.png',data:{url:d.url||'/'}}))});
+self.addEventListener('notificationclick',function(e){e.notification.close();
+e.waitUntil(clients.matchAll({type:'window',includeUncontrolled:true}).then(function(cs){
+for(var i=0;i<cs.length;i++){if(cs[i].url.indexOf(location.origin)===0){cs[i].focus();return}}
+return clients.openWindow(e.notification.data.url)}))});"""
+    return Response(js, mimetype="application/javascript")
+
 @app.route("/job/<job>/cookies", methods=["GET", "POST"])
 def job_cookies(job):
     job_auth(job)
@@ -1572,6 +1653,10 @@ def job_event(job):
             DB.execute("INSERT OR REPLACE INTO job_checkpoints(job,task,url,engine,t) VALUES(?,?,?,?,?)", (job, j.get("task", "")[:500], t[:200], j.get("engine", ""), int(time.time())))
             DB.commit()
         add("system", "\u26a0\ufe0f Captcha / human-check mila (" + t[:120] + "). Live preview me solve karke Continue dabao - solve hote hi task khud wapas chalu ho jayega.")
+        sub = load_pushsub()
+        if sub:
+            import threading
+            threading.Thread(target=notify_push, args=("Nova ruka hai - Captcha", "Browser task me captcha aaya. Solve karne ke liye live preview kholo.", sub.get("base", "") + "/"), daemon=True).start()
     elif k == "captcha_cleared":
         with LOCK:
             j["ask"] = None
