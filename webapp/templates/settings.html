@@ -24,7 +24,7 @@ button.del{background:#a33;padding:4px 10px}
 <button>Save</button></form>
 
 <h3 style="margin-top:22px">API tokens (scoped)</h3>
-<p class=dim>Stored encrypted. The agent receives a service's token only when the task mentions that service, and it asks you before any write, deploy or delete. Create the token with the smallest scopes needed (e.g. GitHub: only the repos it should touch; Cloudflare: only the zone/workers it needs).</p>
+<p class=dim>Stored encrypted. The agent receives a service's token only when the task mentions that service, and it asks you before any write, deploy or delete. Create the token with the smallest scopes needed (e.g. GitHub: only the repos it should touch; Cloudflare: only the zone/workers it needs). A Hugging Face token (free account, no card) is used for higher-quality image generation: create it at huggingface.co/settings/tokens with type "Read" (or "Make calls to Inference Providers").</p>
 {% for svc in tokens %}
 <div class=row><span><b>{{svc}}</b><br><span class=dim>token &bull;&bull;&bull;&bull;&bull;&bull;</span></span>
 <form method=post action="settings/del_token" style="margin:0"><input type=hidden name=csrf value="{{csrf}}"><input type=hidden name=service value="{{svc}}"><button class=del>Delete</button></form></div>

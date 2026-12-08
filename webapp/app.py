@@ -50,7 +50,7 @@ def save_creds(items):
 
 
 TOKENS_FILE = os.path.join(HERE, "tokens.json")
-API_SERVICES = ("github", "vercel", "cloudflare")
+API_SERVICES = ("github", "vercel", "cloudflare", "huggingface")
 
 
 def load_tokens():
@@ -229,8 +229,27 @@ def enhance_image_prompt(p):
         return p
 
 
+def hf_token():
+    for t in load_tokens():
+        if t.get("service") == "huggingface":
+            return t.get("token") or ""
+    return ""
+
+
 def gen_image(prompt):
-    url = ("https://image.pollinations.ai/prompt/" + urllib.parse.quote(enhance_image_prompt(prompt)[:700]) +
+    full = enhance_image_prompt(prompt)[:700]
+    tok = hf_token()
+    if tok:
+        try:
+            body = json.dumps({"inputs": full, "parameters": {"width": 1024, "height": 1024}}).encode()
+            req = urllib.request.Request("https://router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell",
+                                         body, {"Authorization": "Bearer " + tok, "Content-Type": "application/json"}, method="POST")
+            data = urllib.request.urlopen(req, timeout=180).read()
+            if len(data) > 5000:
+                return data
+        except Exception:
+            pass
+    url = ("https://image.pollinations.ai/prompt/" + urllib.parse.quote(full) +
            "?width=1024&height=1024&nologo=true&model=flux&seed=" + str(uuid.uuid4().int % 10**6))
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
     data = urllib.request.urlopen(req, timeout=150).read()
