@@ -25,6 +25,26 @@ app.secret_key = CFG["session_secret"]
 app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax", SESSION_COOKIE_SECURE=True,
                   MAX_CONTENT_LENGTH=2_000_000, PERMANENT_SESSION_LIFETIME=90 * 24 * 3600)
 LOCK = threading.Lock()
+import base64 as _b64
+from cryptography.fernet import Fernet
+FERNET = Fernet(_b64.urlsafe_b64encode(hashlib.sha256(CFG["session_secret"].encode()).digest()))
+CREDS_FILE = os.path.join(HERE, "creds.json")
+
+
+def load_creds():
+    try:
+        raw = open(CREDS_FILE, "rb").read()
+        return json.loads(FERNET.decrypt(raw).decode())
+    except Exception:
+        return []
+
+
+def save_creds(items):
+    data = FERNET.encrypt(json.dumps(items).encode())
+    fd = os.open(CREDS_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+
 STATE = {"messages": [], "job": None, "shot": None, "shot_n": 0, "ask": None, "cmds": [], "status": "idle", "n": 0}
 FAILS = {}
 
@@ -100,7 +120,7 @@ def index():
         FAILS[ip] = [t for t in FAILS.get(ip, []) if now - t < 600]
         if len(FAILS[ip]) >= 5:
             return render_template("login.html", err="Too many tries. Wait 10 minutes."), 429
-        ok = bool(CFG.get("magic_sha")) and hmac.compare_digest(hashlib.sha256(key.encode()).hexdigest(), CFG["magic_sha"])
+        ok = any(hmac.compare_digest(hashlib.sha256(key.encode()).hexdigest(), h) for h in CFG.get("magic_sha", []))
         if ok:
             session.clear(); session.permanent = True; session["ok"] = True; session["csrf"] = secrets.token_hex(16)
             return rel("./")
@@ -131,10 +151,14 @@ SYSTEM = ("You are the built-in assistant of Max's private browser-agent web app
 
 
 def llm_chat():
+    sites = [c["site"] for c in load_creds()]
+    saved = ("\nSaved logins exist for these sites only: " + (", ".join(sites) if sites else "none") +
+             ". If a task needs a login to a site not in that list, tell Max to add it with the gear (Settings) button at the top, "
+             "and never claim you have credentials or will use 'runtime credentials'.")
     with LOCK:
         msgs = [{"role": "user" if m["role"] == "user" else "assistant", "content": m["text"][:2000]}
                 for m in STATE["messages"] if m["role"] in ("user", "agent")][-40:]
-    body = json.dumps({"model": TEXT_MODEL, "messages": [{"role": "system", "content": SYSTEM}] + msgs,
+    body = json.dumps({"model": TEXT_MODEL, "messages": [{"role": "system", "content": SYSTEM + saved}] + msgs,
                        "max_tokens": 800, "temperature": 0.4}).encode()
     req = urllib.request.Request("https://integrate.api.nvidia.com/v1/chat/completions", body,
                                  {"Authorization": "Bearer " + CFG["nvidia_key"], "Content-Type": "application/json"}, method="POST")
@@ -161,7 +185,7 @@ def handle(text):
     hist = "\n".join(f"{m['role']}: {m['text']}" for m in STATE["messages"] if m["role"] in ("user", "agent"))
     job = uuid.uuid4().hex[:12]
     with LOCK:
-        STATE.update(job=job, status="starting", ask=None, cmds=[], shot=None)
+        STATE.update(job=job, status="starting", ask=None, cmds=[], shot=None, task=task)
     try:
         dispatch(job, task, hist)
     except Exception as e:
@@ -171,6 +195,57 @@ def handle(text):
     add("system", "Starting the browser (first start takes 1-2 minutes)...")
 
 
+@app.route("/settings")
+@need_login
+def settings_page():
+    items = [{"i": i, "site": c["site"], "username": c.get("username", ""), "notes": bool(c.get("notes"))} for i, c in enumerate(load_creds())]
+    return render_template("settings.html", csrf=session["csrf"], items=items)
+
+
+@app.route("/settings/add", methods=["POST"])
+@need_login
+def settings_add():
+    if not hmac.compare_digest(request.form.get("csrf", ""), session.get("csrf", "x")): abort(403)
+    site = (request.form.get("site") or "").strip().lower().replace("https://", "").replace("http://", "").split("/")[0]
+    user = (request.form.get("username") or "").strip()
+    pw = request.form.get("password") or ""
+    notes = (request.form.get("notes") or "").strip()[:2000]
+    if site and "." in site and (user or pw):
+        items = load_creds()
+        items = [c for c in items if c["site"] != site]
+        items.append({"site": site, "username": user, "password": pw, "notes": notes})
+        save_creds(items)
+    return rel("../settings")
+
+
+@app.route("/settings/del", methods=["POST"])
+@need_login
+def settings_del():
+    if not hmac.compare_digest(request.form.get("csrf", ""), session.get("csrf", "x")): abort(403)
+    try:
+        i = int(request.form.get("i", "-1"))
+        items = load_creds()
+        del items[i]
+        save_creds(items)
+    except Exception:
+        pass
+    return rel("../settings")
+
+
+@app.route("/job/<job>/secrets")
+def job_secrets(job):
+    job_auth(job)
+    with LOCK:
+        task = STATE.get("task", "")
+    out = {}
+    for c in load_creds():
+        if c["site"] and c["site"] in task.lower():
+            if c.get("username"): out[c["site"] + " username"] = c["username"]
+            if c.get("password"): out[c["site"] + " password"] = c["password"]
+            if c.get("notes"): out[c["site"] + " notes"] = c["notes"]
+    return jsonify(secrets=out)
+
+
 @app.route("/api/send", methods=["POST"])
 @need_login
 def send():
@@ -178,6 +253,12 @@ def send():
     text = (request.json or {}).get("text", "").strip()
     if not text: return jsonify(error="empty"), 400
     add("user", text)
+    with LOCK:
+        asking = STATE["status"] == "asking"
+    if asking:
+        with LOCK:
+            STATE["cmds"].append({"type": "resume", "text": text})
+        return jsonify(ok=True)
     threading.Thread(target=handle, args=(text,), daemon=True).start()
     return jsonify(ok=True)
 

@@ -1,0 +1,24 @@
+<!doctype html><meta name=viewport content="width=device-width,initial-scale=1"><title>Settings - Browser agent</title>
+<style>
+body{margin:0;font-family:system-ui;background:#111;color:#eee;padding:12px;max-width:640px}
+header{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}
+input,textarea{width:100%;padding:8px;border-radius:8px;border:1px solid #444;background:#222;color:#eee;margin:4px 0}
+button{padding:8px 12px;border-radius:8px;border:0;background:#2f6fed;color:#eee}
+button.del{background:#a33;padding:4px 10px}
+.row{display:flex;justify-content:space-between;align-items:center;background:#1c1c1e;border-radius:10px;padding:8px 10px;margin:6px 0}
+.dim{color:#9a9a9a;font-size:13px}
+</style>
+<header><b>Saved site logins</b><a href="./" style="color:#2f6fed">Back to chat</a></header>
+<p class=dim>Stored encrypted on the server. The agent only gets the logins for the site in the task, and it never shows passwords. Add the site as its domain, like instagram.com. Notes can hold anything the agent should know (which email for codes, etc.).</p>
+{% for it in items %}
+<div class=row><span><b>{{it.site}}</b><br><span class=dim>{{it.username or '(no username)'}} &middot; password &bull;&bull;&bull;&bull;&bull;&bull;{% if it.notes %} &middot; has notes{% endif %}</span></span>
+<form method=post action="settings/del" style="margin:0"><input type=hidden name=csrf value="{{csrf}}"><input type=hidden name=i value="{{it.i}}"><button class=del>Delete</button></form></div>
+{% else %}<p class=dim>No logins saved yet.</p>{% endfor %}
+<h3>Add a login</h3>
+<form method=post action="settings/add">
+<input type=hidden name=csrf value="{{csrf}}">
+<input name=site placeholder="Site, e.g. instagram.com" required autocomplete=off>
+<input name=username placeholder="Username or email" autocomplete=off>
+<input name=password type=password placeholder="Password" autocomplete=new-password>
+<textarea name=notes rows=2 placeholder="Notes for the agent (optional)"></textarea>
+<button>Save</button></form>
