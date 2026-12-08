@@ -1244,7 +1244,7 @@ def handle(text):
     job = uuid.uuid4().hex[:12]
     with LOCK:
         JOBS[job] = {"task": task, "engine": engine, "status": "starting", "ask": None,
-                     "cmds": [], "shot": None, "shot_n": 0, "t": time.time()}
+                     "cmds": [], "shot": None, "shot_n": 0, "t": time.time(), "owner": is_admin()}
         cur = active_j()
         if not cur or cur["status"] == "done":
             STATE["job"] = job
@@ -1410,11 +1410,11 @@ def push_pubkey():
 @app.route("/api/push/subscribe", methods=["POST"])
 def push_subscribe():
     if not csrf_ok(): abort(403)
+    if not is_admin():
+        return jsonify(ok=False, err="owner-only"), 403  # alerts are the owner's; no first-subscriber-wins
     d = request.get_json(force=True)
     if not isinstance(d, dict) or not d.get("endpoint", "").startswith("https://") or not isinstance(d.get("keys"), dict):
         abort(400)
-    if os.path.exists(PUSH_PATH):
-        return jsonify(ok=False, err="linked"), 403  # first subscriber is the owner device
     sub = {"endpoint": d["endpoint"][:500], "keys": {"p256dh": str(d["keys"].get("p256dh", ""))[:200], "auth": str(d["keys"].get("auth", ""))[:100]},
            "base": request.host_url.rstrip("/").replace("http://", "https://", 1)}
     if not sub["keys"]["p256dh"] or not sub["keys"]["auth"]: abort(400)
@@ -1436,6 +1436,10 @@ return clients.openWindow(e.notification.data.url)}))});"""
 @app.route("/job/<job>/cookies", methods=["GET", "POST"])
 def job_cookies(job):
     job_auth(job)
+    if not (JOBS.get(job) or {}).get("owner"):
+        if request.method == "GET":
+            return jsonify({"cookies": [], "t": 0})  # public jobs never see the owner jar
+        return jsonify(ok=True, count=0)  # and cannot write it
     if request.method == "GET":
         return jsonify(load_sessions())
     d = request.get_json(force=True)
@@ -1564,10 +1568,13 @@ def state():
     since = int(request.args.get("since", 0))
     with LOCK:
         j = active_j() or {}
+        adm = is_admin()
         jobs = [{"id": x, "task": s["task"][:60], "engine": s["engine"], "status": s["status"]}
-                for x, s in JOBS.items() if s["status"] != "done"]
+                for x, s in JOBS.items() if s["status"] != "done" and (adm or not s.get("owner"))]
+        if j.get("owner") and not adm:
+            j = {}
         return jsonify(messages=[m for m in STATE["messages"] if m["i"] > since], status=j.get("status", "idle"),
-                       ask=j.get("ask"), shot_n=j.get("shot_n", 0), job=STATE.get("job"), jobs=jobs)
+                       ask=j.get("ask"), shot_n=j.get("shot_n", 0), job=STATE.get("job") if (adm or not (JOBS.get(STATE.get("job") or "") or {}).get("owner")) else None, jobs=jobs)
 
 
 @app.route("/api/shot")
@@ -1575,6 +1582,7 @@ def state():
 def shot():
     with LOCK:
         j = active_j()
+        if j and j.get("owner") and not is_admin(): abort(404)
         img = j.get("shot") if j else None
     if not img: abort(404)
     return Response(img, mimetype="image/jpeg")
@@ -1583,7 +1591,9 @@ def shot():
 @app.route("/api/shot/<int:sid>")
 @need_login
 def shot_by_id(sid):
-    with LOCK: img = STATE["shots"].get(sid)
+    with LOCK:
+        if STATE.get("shot_owner", {}).get(sid) and not is_admin(): abort(404)
+        img = STATE["shots"].get(sid)
     if not img: abort(404)
     return Response(img, mimetype="image/jpeg")
 
@@ -1597,6 +1607,7 @@ def control():
     keep = {k: c[k] for k in ("type", "x", "y", "text", "key", "dy", "url") if k in c}
     with LOCK:
         j = active_j()
+        if j and j.get("owner") and not is_admin(): abort(403)
         if not j: return jsonify(ok=False, err="no active job"), 409
         j["cmds"].append(keep)
         j["cmds"] = j["cmds"][-50:]
@@ -1635,8 +1646,11 @@ def job_event(job):
             j["shot"] = img; j["shot_n"] += 1
             STATE["shot_id"] += 1
             STATE["shots"][STATE["shot_id"]] = img
+            STATE.setdefault("shot_owner", {})[STATE["shot_id"]] = bool(j.get("owner"))
             while len(STATE["shots"]) > 12:
-                del STATE["shots"][min(STATE["shots"])]
+                old_id = min(STATE["shots"])
+                del STATE["shots"][old_id]
+                STATE.get("shot_owner", {}).pop(old_id, None)
             if j["status"] in ("starting",): j["status"] = "running"
     elif k == "status":
         with LOCK:
