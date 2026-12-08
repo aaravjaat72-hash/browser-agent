@@ -457,6 +457,45 @@ def tempmail_read_tool(inp):
     return out
 
 
+def read_url_tool(inp):
+    """Fetch a page as clean markdown via Jina Reader (free, no key); falls back to a direct fetch."""
+    u = inp.strip().split()[0]
+    if not u.startswith("http"):
+        u = "https://" + u
+    try:
+        req = urllib.request.Request("https://r.jina.ai/" + u, headers={"User-Agent": "nova", "X-No-Cache": "true"})
+        txt = urllib.request.urlopen(req, timeout=40).read().decode("utf-8", "replace")
+        if len(txt) > 200:
+            return txt[:4000]
+    except Exception:
+        pass
+    try:
+        req = urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"})
+        html = urllib.request.urlopen(req, timeout=30).read().decode("utf-8", "replace")
+        txt = re.sub(r"(?s)<(script|style)[^>]*>.*?</\1>", " ", html)
+        txt = re.sub(r"<[^>]+>", " ", txt)
+        return re.sub(r"\s+", " ", txt).strip()[:4000] or "(page khaali mila)"
+    except Exception as e:
+        return "page nahi khula: " + str(e)[:80]
+
+
+def transcribe_audio(path):
+    """Groq Whisper (free tier) audio -> text."""
+    tok = groq_token()
+    if not tok:
+        raise ValueError("groq key nahi hai")
+    boundary = uuid.uuid4().hex
+    data = open(path, "rb").read()
+    fname = os.path.basename(path)
+    body = (b"--" + boundary.encode() + b'\r\nContent-Disposition: form-data; name="file"; filename="' + fname.encode() + b'"\r\n'
+            b"Content-Type: application/octet-stream\r\n\r\n" + data + b"\r\n--" + boundary.encode() +
+            b'\r\nContent-Disposition: form-data; name="model"\r\n\r\nwhisper-large-v3\r\n--' + boundary.encode() + b"--\r\n")
+    req = urllib.request.Request("https://api.groq.com/openai/v1/audio/transcriptions", body,
+                                 {"Authorization": "Bearer " + tok, "Content-Type": "multipart/form-data; boundary=" + boundary,
+                                  "User-Agent": "Mozilla/5.0"}, method="POST")
+    return json.loads(urllib.request.urlopen(req, timeout=120).read()).get("text", "")
+
+
 def run_tool(name, inp):
     if name == "web_search":
         return web_search_tool(inp)
@@ -476,6 +515,8 @@ def run_tool(name, inp):
         return tempmail_list_tool(inp)
     if name == "tempmail_read":
         return tempmail_read_tool(inp)
+    if name == "read_url":
+        return read_url_tool(inp)
     for t in mcp_tools_cached():
         if t["name"] == name:
             try:
@@ -818,7 +859,7 @@ SYSTEM = ("You are the built-in assistant of Max's private browser-agent web app
           "browser task, so emit the TASK line exactly as usual and do not mention engines to Max. "
           "TOOLS: when answering needs current data from the web or a connected service, put ONE line starting with 'TOOL: ' like "
           "'TOOL: web_search | <query>' or 'TOOL: <name> | <input>'; the tool result comes back to you and then you answer Max normally. "
-          "Never invent tool results. At most one TOOL line, and only when truly needed - otherwise just answer, or use TASK/IMAGE as usual. "
+          "Never invent tool results. One TOOL line at a time, only when truly needed; after the result you may call ONE more tool if the answer needs it (chain up to 3, e.g. search then read_url), then give the final answer. "
           "TEMP MAIL RULES: use tempmail only to sign up for FREE services Max asked for; never for paid trials or anything needing a card; never to create many accounts to dodge limits; "
           "always say which site the inbox is for; if the site shows a captcha, that goes to Max through the normal task flow, never solved automatically.")
 
@@ -939,7 +980,8 @@ def llm_chat():
              {"name": "github_read_file", "desc": "read a file from a repo (input: <owner>/<repo>/<path>)"},
              {"name": "tempmail_create", "desc": "create a disposable email inbox for a signup (no input) - max 3/day; ALWAYS tell Max in the reply which site/account this inbox is for BEFORE using it"},
              {"name": "tempmail_list", "desc": "list mails in the temp inbox (no input)"},
-             {"name": "tempmail_read", "desc": "read mail N and extract verification links/codes (input: number, default 1)"}]
+             {"name": "tempmail_read", "desc": "read mail N and extract verification links/codes (input: number, default 1)"},
+             {"name": "read_url", "desc": "read any web page as clean text (input: URL) - use for articles, docs, prices, anything on a page"}]
     tools += mcp_tools_cached()
     tools_line = "\nAvailable tools (use via the TOOL: line): " + "; ".join(
         "%s - %s" % (t["name"], t.get("desc", "")) for t in tools[:15])
@@ -977,19 +1019,35 @@ def handle(text):
         if line.strip().upper().startswith("TOOL:"):
             tool_line = line.split(":", 1)[1].strip(); break
     if tool_line:
-        try:
-            tname, tinp = (tool_line.split("|", 1) + [""])[:2]
-            tname, tinp = tname.strip(), tinp.strip()
-            add("system", "Tool: " + tname)
-            result = run_tool(tname, tinp)
-            follow = llm_chat_extra(reply, tname, result)
-            if follow and "TOOL:" not in follow.upper():
-                reply = follow
-            else:
-                reply = "\n".join(l for l in reply.splitlines() if not l.strip().upper().startswith("TOOL:")).strip() or \
-                        "Tool ne yeh bataya:\n" + result[:800]
-        except Exception as e:
-            reply = "Tool chalane me dikkat aayi (" + str(e)[:80] + "). Seedha jawab deta hoon: " + reply.replace("TOOL:", "").strip()[:200]
+        # planner loop: up to 3 chained tool calls (search -> read_url -> answer), one retry per tool
+        for _round in range(3):
+            try:
+                tname, tinp = (tool_line.split("|", 1) + [""])[:2]
+                tname, tinp = tname.strip(), tinp.strip()
+                add("system", "Tool: " + tname)
+                try:
+                    result = run_tool(tname, tinp)
+                except Exception:
+                    time.sleep(3)
+                    result = run_tool(tname, tinp)  # one auto-retry
+                follow = llm_chat_extra(reply, tname, result)
+                nxt = None
+                for line in (follow or "").splitlines():
+                    if line.strip().upper().startswith("TOOL:"):
+                        nxt = line.split(":", 1)[1].strip(); break
+                if nxt and _round < 2:
+                    reply = follow
+                    tool_line = nxt
+                    continue
+                if follow and "TOOL:" not in follow.upper():
+                    reply = follow
+                else:
+                    reply = "\n".join(l for l in reply.splitlines() if not l.strip().upper().startswith("TOOL:")).strip() or \
+                            "Tool ne yeh bataya:\n" + result[:800]
+                break
+            except Exception as e:
+                reply = "Tool chalane me dikkat aayi (" + str(e)[:80] + "). Seedha jawab deta hoon: " + reply.replace("TOOL:", "").strip()[:200]
+                break
     task = image = video = None
     for line in reply.splitlines():
         u = line.strip().upper()
@@ -1281,7 +1339,8 @@ os.makedirs(PDF_DIR, exist_ok=True)
 
 IMG_EXTS = {"png", "jpg", "jpeg", "webp", "gif"}
 TXT_EXTS = {"txt", "csv", "md", "docx"}
-UP_EXTS = IMG_EXTS | TXT_EXTS | {"pdf"}
+AUDIO_EXTS = {"mp3", "m4a", "wav", "ogg", "opus", "webm"}
+UP_EXTS = IMG_EXTS | TXT_EXTS | AUDIO_EXTS | {"pdf"}
 
 
 def docx_text(path):
@@ -1318,7 +1377,7 @@ def upload():
     name = os.path.basename(f.filename)[:80]
     ext = name.rsplit(".", 1)[1].lower()
     if ext not in UP_EXTS:
-        return jsonify(error="Ye file type support nahi hai (pdf, image, txt, csv, docx)"), 400
+        return jsonify(error="Ye file type support nahi hai (pdf, image, audio, txt, csv, docx)"), 400
     caption = (request.form.get("caption") or "").strip()[:2000]
     fid = uuid.uuid4().hex[:10]
     path = os.path.join(PDF_DIR, fid + "." + ext)
@@ -1331,8 +1390,22 @@ def upload():
         pass
     if ext == "pdf":
         set_meta("pdfname_" + fid, name)
-        add("file", name, data=(request.form.get("text") or "")[:7000])
+        pdata = (request.form.get("text") or "").strip()
+        if not pdata:
+            try:
+                from pypdf import PdfReader
+                pdata = "\n".join((pg.extract_text() or "") for pg in PdfReader(path).pages[:25])
+            except Exception:
+                pdata = ""
+        add("file", name, data=pdata[:7000])
         kind, url = "pdf", "pdf/" + fid
+    elif ext in AUDIO_EXTS:
+        try:
+            tr = transcribe_audio(path)
+        except Exception as e:
+            tr = "(audio transcribe nahi ho paya: " + str(e)[:60] + ")"
+        add("user", "\U0001f3a4 " + name, data=tr[:6000])
+        kind, url = "text", ""
     elif ext in IMG_EXTS:
         img = open(path, "rb").read()
         sid = store_shot(img)
