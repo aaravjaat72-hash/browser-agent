@@ -182,18 +182,33 @@ def skill_import(url):
 
 
 def web_search_tool(query):
-    """DuckDuckGo HTML scrape, no key. Returns short result list text."""
-    req = urllib.request.Request("https://html.duckduckgo.com/html/?q=" + urllib.parse.quote(query[:200]),
-                                 headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120 Safari/537.36"})
-    html = urllib.request.urlopen(req, timeout=15).read().decode("utf-8", "replace")
+    """Keyless web search: Bing scrape, DDG fallback. Returns short result list text."""
+    ua = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"}
     out = []
-    for m in re.finditer(r'class="result__a"[^>]*>(.*?)</a>.*?class="result__snippet"[^>]*>(.*?)</a>', html, re.S):
-        title = re.sub(r"<[^>]+>", "", m.group(1)).strip()
-        snip = re.sub(r"<[^>]+>", "", m.group(2)).strip()
-        if title:
-            out.append("- %s: %s" % (title[:120], snip[:220]))
-        if len(out) >= 5:
-            break
+    try:
+        html = urllib.request.urlopen(urllib.request.Request(
+            "https://www.bing.com/search?q=" + urllib.parse.quote(query[:200]) + "&count=10", headers=ua), timeout=15).read().decode("utf-8", "replace")
+        for m in re.finditer(r'<h2><a href="(http[^"]+)"[^>]*>(.*?)</a></h2>', html, re.S):
+            title = re.sub(r"<[^>]+>", "", m.group(2)).strip()
+            if title:
+                out.append("- %s (%s)" % (title[:120], m.group(1)[:100]))
+            if len(out) >= 6:
+                break
+    except Exception:
+        pass
+    if not out:
+        try:
+            html = urllib.request.urlopen(urllib.request.Request(
+                "https://html.duckduckgo.com/html/?q=" + urllib.parse.quote(query[:200]), headers=ua), timeout=15).read().decode("utf-8", "replace")
+            for m in re.finditer(r'class="result__a"[^>]*>(.*?)</a>.*?class="result__snippet"[^>]*>(.*?)</a>', html, re.S):
+                title = re.sub(r"<[^>]+>", "", m.group(1)).strip()
+                snip = re.sub(r"<[^>]+>", "", m.group(2)).strip()
+                if title:
+                    out.append("- %s: %s" % (title[:120], snip[:220]))
+                if len(out) >= 5:
+                    break
+        except Exception:
+            pass
     return "\n".join(out) or "(no results)"
 
 
