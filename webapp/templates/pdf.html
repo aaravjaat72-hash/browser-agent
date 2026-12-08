@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ name }} — Nova PDF</title>
+<style>
+body{margin:0;background:#0b0e0e;color:#f4f8f7;font-family:ui-sans-serif,system-ui,sans-serif}
+#bar{position:sticky;top:0;z-index:5;display:flex;gap:8px;align-items:center;padding:10px 14px;background:#111515;border-bottom:1px solid rgba(255,255,255,.12);flex-wrap:wrap}
+#bar .name{font-size:13px;color:#899392;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:30vw}
+button{background:rgba(255,255,255,.08);color:#f4f8f7;border:1px solid rgba(255,255,255,.15);border-radius:18px;padding:8px 14px;font-size:13px;cursor:pointer}
+button.on{background:rgba(20,216,197,.18);border-color:#14d8c5;color:#14d8c5}
+#bar a{color:#f4f8f7;text-decoration:none}
+.page{position:relative;margin:14px auto;width:fit-content;box-shadow:0 4px 24px rgba(0,0,0,.5)}
+.page canvas{display:block}
+.ov{position:absolute;inset:0;touch-action:none}
+.ann{position:absolute;color:#d32f2f;font-weight:600;font-size:16px;transform:translate(-2px,-100%);white-space:pre;pointer-events:none}
+#hint{padding:20px;text-align:center;color:#899392;font-size:14px}
+</style>
+</head>
+<body>
+<div id="bar">
+  <a href="./"><button>&larr; Chat</button></a>
+  <span class="name">{{ name }}</span>
+  <button id="tText" class="on">Text</button>
+  <button id="tDraw">Draw</button>
+  <button id="tUndo">Undo</button>
+  <button id="dl">Download</button>
+</div>
+<div id="hint">Text tool: jahan click karoge wahan text add hoga. Draw tool: freehand sign/draw. Download se edited PDF milegi.</div>
+<div id="pages"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
+<script>
+const PID="{{ pid }}", SCALE=1.5;
+pdfjsLib.GlobalWorkerOptions.workerSrc="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+let tool="text", anns=[], drawing=false, cur=null;
+const pagesEl=document.getElementById('pages');
+function setTool(t){tool=t;document.getElementById('tText').classList.toggle('on',t=='text');document.getElementById('tDraw').classList.toggle('on',t=='draw')}
+document.getElementById('tText').onclick=()=>setTool('text');
+document.getElementById('tDraw').onclick=()=>setTool('draw');
+document.getElementById('tUndo').onclick=()=>{const a=anns.pop();if(a&&a.el)a.el.remove();if(a&&a.redraw)a.redraw()};
+async function main(){
+  const pdf=await pdfjsLib.getDocument("file/"+PID).promise;
+  for(let p=1;p<=pdf.numPages;p++){
+    const page=await pdf.getPage(p);
+    const vp=page.getViewport({scale:SCALE});
+    const wrap=document.createElement('div');wrap.className='page';
+    const cv=document.createElement('canvas');cv.width=vp.width;cv.height=vp.height;
+    const ov=document.createElement('canvas');ov.className='ov';ov.width=vp.width;ov.height=vp.height;
+    wrap.appendChild(cv);wrap.appendChild(ov);pagesEl.appendChild(wrap);
+    page.render({canvasContext:cv.getContext('2d'),viewport:vp});
+    wire(ov,p,page);
+  }
+  document.getElementById('hint').style.display='none';
+}
+function pos(e,ov){const r=ov.getBoundingClientRect();const cx=(e.touches?e.touches[0].clientX:e.clientX)-r.left,cy=(e.touches?e.touches[0].clientY:e.clientY)-r.top;return[cx,cy]}
+function wire(ov,pno,page){
+  ov.addEventListener('pointerdown',e=>{
+    const[x,y]=pos(e,ov);
+    if(tool=='text'){
+      const t=prompt('Text:');if(!t)return;
+      const d=document.createElement('div');d.className='ann';d.textContent=t;d.style.left=x+'px';d.style.top=y+'px';
+      ov.parentElement.appendChild(d);
+      anns.push({page:pno,type:'text',x:x,y:y,text:t,el:d});
+    }else{
+      drawing=true;cur={page:pno,type:'draw',pts:[[x,y]],cv:ov};
+      cur.redraw=()=>{const c=ov.getContext('2d');c.clearRect(0,0,ov.width,ov.height);anns.filter(a=>a.type=='draw'&&a.cv==ov).forEach(a=>paint(a))};
+      anns.push(cur);
+    }
+  });
+  ov.addEventListener('pointermove',e=>{if(!drawing||!cur)return;const[x,y]=pos(e,ov);cur.pts.push([x,y]);paint(cur)});
+  window.addEventListener('pointerup',()=>{drawing=false;cur=null});
+}
+function paint(a){const c=a.cv.getContext('2d');c.strokeStyle='#d32f2f';c.lineWidth=2.5;c.lineCap='round';c.beginPath();a.pts.forEach(([x,y],i)=>i?c.lineTo(x,y):c.moveTo(x,y));c.stroke()}
+document.getElementById('dl').onclick=async()=>{
+  const bytes=await (await fetch("file/"+PID)).arrayBuffer();
+  const doc=await PDFLib.PDFDocument.load(bytes);
+  const font=await doc.embedFont(PDFLib.StandardFonts.HelveticaBold);
+  const pages=doc.getPages();
+  for(const a of anns){
+    const page=pages[a.page-1];const h=page.getHeight();
+    if(a.type=='text'){page.drawText(a.text,{x:a.x/SCALE,y:h-a.y/SCALE,size:12,font,color:PDFLib.rgb(.83,.18,.18)})}
+    else{for(let i=1;i<a.pts.length;i++){const[x1,y1]=a.pts[i-1],[x2,y2]=a.pts[i];
+      page.drawLine({start:{x:x1/SCALE,y:h-y1/SCALE},end:{x:x2/SCALE,y:h-y2/SCALE},thickness:1.8,color:PDFLib.rgb(.83,.18,.18)})}}
+  }
+  const out=await doc.save();
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([out],{type:'application/pdf'}));a.download='edited-{{ name }}';a.click();
+};
+main().catch(e=>{document.getElementById('hint').textContent='PDF load nahi hui: '+e.message});
+</script>
+</body>
+</html>

@@ -95,6 +95,8 @@ h1 span{color:var(--cyan)}
     <div id=askbar></div>
     <form class="composer" id="form">
       <input id="message" placeholder="Message Nova..." autocomplete="off" aria-label="Message">
+      <button class="send mic" type="button" id="clip" aria-label="Upload PDF" style="background:rgba(255,255,255,.08);box-shadow:none;display:grid"><svg viewBox="0 0 24 24" style="stroke:#cfe6e2"><path d="M21 12l-8.5 8.5a5.5 5.5 0 0 1-7.8-7.8L13 4.5a3.7 3.7 0 0 1 5.2 5.2l-8.2 8.2a1.85 1.85 0 0 1-2.6-2.6L14.8 8"/></svg></button>
+      <input type="file" id="pdffile" accept="application/pdf" style="display:none">
       <button class="send mic" type="button" id="mic" aria-label="Voice input"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
       <button class="send" type="submit" aria-label="Send"><svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
     </form>
@@ -112,6 +114,8 @@ $('takeover').addEventListener('click',()=>api('api/control',{type:'pause'}));
 let speakOn=false;
 $('speak').onclick=()=>{speakOn=!speakOn;$('speak').classList.toggle('on',speakOn);if(!speakOn&&window.speechSynthesis)speechSynthesis.cancel()};
 function say(t){if(!speakOn||!window.speechSynthesis||!t)return;const u=new SpeechSynthesisUtterance(t.slice(0,500));u.lang=/[\u0900-\u097F]/.test(t)?'hi-IN':'en-IN';speechSynthesis.cancel();speechSynthesis.speak(u)}
+$('clip').onclick=()=>$('pdffile').click();
+$('pdffile').onchange=async e=>{const f=e.target.files[0];if(!f)return;e.target.value='';addBubble('PDF bhej raha hoon: '+f.name,'sys');const fd=new FormData();fd.append('f',f);const r=await fetch('api/pdf',{method:'POST',headers:{'X-CSRF':CSRF},body:fd});const j=await r.json();if(j.ok){addBubble('PDF ready: '+j.name+' - nayi tab me khul rahi hai','sys');window.open(j.url,'_blank')}else addBubble(j.error||'upload failed','sys')};
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
 if(SR){const mic=$('mic');mic.style.display='grid';let rec=null,on=false;
 mic.onclick=()=>{if(on){rec.stop();return}rec=new SR();rec.lang='en-IN';rec.interimResults=true;on=true;mic.classList.add('on');rec.onresult=e=>{input.value=Array.from(e.results).map(r=>r[0].transcript).join('')};rec.onend=()=>{on=false;mic.classList.remove('on')};rec.onerror=rec.onend;try{rec.start()}catch(x){on=false;mic.classList.remove('on')}};}

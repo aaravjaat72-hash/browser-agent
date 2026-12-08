@@ -26,7 +26,7 @@ OPEN = os.environ.get("OPEN_MODE", "") == "1"
 DAY = {"d": None, "n": 0}
 TASK_CAP = 20
 app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax", SESSION_COOKIE_SECURE=True,
-                  MAX_CONTENT_LENGTH=2_000_000, PERMANENT_SESSION_LIFETIME=90 * 24 * 3600)
+                  MAX_CONTENT_LENGTH=12_000_000, PERMANENT_SESSION_LIFETIME=90 * 24 * 3600)
 LOCK = threading.Lock()
 import base64 as _b64
 from cryptography.fernet import Fernet
@@ -505,6 +505,44 @@ def job_cmds(job):
         c, STATE["cmds"] = STATE["cmds"], []
         if any(x.get("type") == "resume" for x in c): STATE["status"] = "running"; STATE["ask"] = None
     return jsonify(commands=c)
+
+
+PDF_DIR = os.path.join(HERE, "pdfs")
+os.makedirs(PDF_DIR, exist_ok=True)
+
+
+@app.route("/api/pdf", methods=["POST"])
+@need_login
+def pdf_upload():
+    if not csrf_ok(): abort(403)
+    f = request.files.get("f")
+    if not f or not f.filename.lower().endswith(".pdf"):
+        return jsonify(error="Sirf PDF files"), 400
+    pid = uuid.uuid4().hex[:10]
+    name = os.path.basename(f.filename)[:80]
+    f.save(os.path.join(PDF_DIR, pid + ".pdf"))
+    set_meta("pdfname_" + pid, name)
+    files = sorted((os.path.getmtime(os.path.join(PDF_DIR, x)), x) for x in os.listdir(PDF_DIR) if x.endswith(".pdf"))
+    for _, old_f in files[:-10]:
+        try: os.remove(os.path.join(PDF_DIR, old_f))
+        except Exception: pass
+    return jsonify(ok=True, url="pdf/" + pid, name=name)
+
+
+@app.route("/pdf/<pid>")
+@need_login
+def pdf_page(pid):
+    if not pid.isalnum() or not os.path.exists(os.path.join(PDF_DIR, pid + ".pdf")): abort(404)
+    return render_template("pdf.html", pid=pid, name=get_meta("pdfname_" + pid, "document.pdf"))
+
+
+@app.route("/pdf/file/<pid>")
+@need_login
+def pdf_file(pid):
+    if not pid.isalnum(): abort(404)
+    path = os.path.join(PDF_DIR, pid + ".pdf")
+    if not os.path.exists(path): abort(404)
+    return Response(open(path, "rb").read(), mimetype="application/pdf")
 
 
 @app.route("/healthz")
