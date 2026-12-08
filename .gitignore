@@ -2,4 +2,5 @@ webapp/config.json
 webapp/creds.json
 webapp/memory.db
 webapp/pdfs/
+webapp/sessions.json
 webapp/stories/

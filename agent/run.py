@@ -67,6 +67,73 @@ def apply_manual(page, c):
     elif t == "goto": page.goto(c["url"], timeout=45000)
 
 
+
+CH_SELECTORS = ['#challenge-stage', '#challenge-form', '#challenge-running', '.cf-challenge',
+                'div[class*="challenge-container"]', '#turnstile-wrapper']
+CH_TEXT = ("verify you are human", "checking your browser", "are you a robot", "i'm not a robot",
+           "review the security", "complete the security check", "attention required",
+           "human verification", "prove you are human")
+
+
+def detect_challenge(page):
+    """DOM/title/url based challenge detection (recaptcha, hcaptcha, turnstile, generic). Never solves anything."""
+    try:
+        t = (page.title() or "").lower()
+        if any(x in t for x in ("just a moment", "attention required", "one more step", "verify you", "security check")):
+            return "title: " + t[:60]
+        u = page.url
+        if "/cdn-cgi/challenge" in u or "/__cf_chl" in u:
+            return "url: " + u[:80]
+        for sel in CH_SELECTORS:
+            try:
+                if page.locator(sel).first.is_visible():
+                    return "element: " + sel
+            except Exception:
+                pass
+        for sel in ('iframe[title="reCAPTCHA"]', 'iframe[src*="hcaptcha"][src*="checkbox"]',
+                    'iframe[src*="challenges.cloudflare.com"]', '.cf-turnstile'):
+            try:
+                el = page.locator(sel).first
+                if el.is_visible():
+                    bb = el.bounding_box()
+                    if bb and bb["width"] > 100:
+                        return "widget: " + sel
+            except Exception:
+                pass
+        body = (page.inner_text("body") or "")[:2500].lower()
+        if len(body) < 1800 and any(x in body for x in CH_TEXT):
+            return "page text: challenge message"
+    except Exception:
+        pass
+    return ""
+
+
+def captcha_mode(page, why):
+    """Pause the job, hand the live view to the human, auto-resume when the challenge clears.
+    The agent never interacts with the challenge itself."""
+    post("captcha", page.url[:200])
+    post("status", "Challenge detected (" + why + ") - human handoff, job paused")
+    end = time.time() + HUMAN_TIMEOUT
+    n = 0
+    while time.time() < end:
+        for c in commands():
+            if c.get("type") == "resume":
+                post("captcha_cleared", page.url[:200]); shot(page)
+                return "human pressed Continue after the challenge"
+            if c.get("type") == "stop":
+                post("captcha_cancelled", page.url[:200]); raise SystemExit("stopped")
+            try: apply_manual(page, c)
+            except Exception: pass
+        shot(page)
+        n += 1
+        if n % 4 == 0 and not detect_challenge(page):
+            post("captcha_cleared", page.url[:200])
+            return "challenge cleared - auto-resumed"
+        time.sleep(1.2)
+    post("captcha_timeout", page.url[:200])
+    return "TIMEOUT: challenge not solved within the human window"
+
+
 def human_mode(page, why):
     """Hand control to the human until they press Continue (or Stop). Returns their note."""
     post("ask", why)
@@ -124,8 +191,25 @@ def main(task, history):
             page = ctx.new_page()
         else:
             b = p.chromium.launch()
-            page = b.new_context(viewport={"width": 1280, "height": 800}).new_page()
+            ctx = b.new_context(viewport={"width": 1280, "height": 800})
+            page = ctx.new_page()
         post("status", "Browser started")
+        try:
+            jar = http(f"{APP}/job/{JOB_ID}/cookies", headers={"Authorization": "Bearer " + JOB_SECRET}, timeout=20).get("cookies", [])
+            if jar:
+                ctx.add_cookies(jar)
+                post("status", "Saved session restored (" + str(len(jar)) + " cookies)")
+        except Exception:
+            pass
+
+        def save_cookies():
+            try:
+                ck = ctx.cookies()
+                if ck:
+                    http(f"{APP}/job/{JOB_ID}/cookies", json.dumps({"cookies": ck}).encode(),
+                         {"Authorization": "Bearer " + JOB_SECRET, "Content-Type": "application/json"}, 30)
+            except Exception:
+                pass
         try:
             http(f"{APP}/healthz", timeout=15); print("app probe ok")
         except urllib.error.HTTPError as e:
@@ -140,7 +224,7 @@ def main(task, history):
         for step in range(MAX_STEPS):
             for c in commands():
                 if c.get("type") == "stop":
-                    post("answer", "Stopped."); return
+                    save_cookies(); post("answer", "Stopped."); return
                 if c.get("type") == "pause":
                     hist.append({"role": "user", "content": "HUMAN did something: " + human_mode(page, "You paused the task. Control the page, then press Continue.")})
             raw = llm(hist + [{"role": "user", "content": snapshot(page)}], TEXT_MODEL)
@@ -188,15 +272,18 @@ def main(task, history):
                             res = "HTTP " + str(e.code) + ": " + e.read().decode("utf-8", "replace")[:1200]
                         hist.append({"role": "user", "content": "API RESULT: " + res})
                 elif a == "done":
-                    shot(page); post("answer", act.get("result", "")); return
+                    shot(page); save_cookies(); post("answer", act.get("result", "")); return
             except SystemExit:
-                post("answer", "Stopped."); return
+                save_cookies(); post("answer", "Stopped."); return
             except Exception as e:
                 hist.append({"role": "user", "content": "ACTION ERROR: " + str(e)[:200]})
             page.wait_for_timeout(1000)
             shot(page)
+            why = detect_challenge(page)
+            if why:
+                hist.append({"role": "user", "content": "HUMAN: " + captcha_mode(page, why)})
             print("step", step, a)  # public log: nothing else
-        post("answer", f"Stopped after {MAX_STEPS} steps without finishing.")
+        save_cookies(); post("answer", f"Stopped after {MAX_STEPS} steps without finishing.")
 
 
 if __name__ == "__main__":

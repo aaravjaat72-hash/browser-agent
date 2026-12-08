@@ -1,7 +1,7 @@
 """Private web chat for the browser agent. Login protected. Relays tasks to GitHub Actions and shows the live preview.
 Config comes from config.json (not committed): user, pw_hash (scrypt, "salt$hash" hex), session_secret, job_secret, gh_token, repo."""
 import os, re, json, time, uuid, hmac, hashlib, secrets, sqlite3, threading, urllib.request, urllib.parse, urllib.error, base64, subprocess, sys
-from flask import Flask, request, jsonify, session, redirect, render_template, Response, abort, url_for
+from flask import Flask, request, jsonify, session, redirect, render_template, render_template_string, Response, abort, url_for
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CFG = json.load(open(os.environ.get("CONFIG", os.path.join(HERE, "config.json"))))
@@ -638,6 +638,8 @@ DB = sqlite3.connect(os.path.join(HERE, "memory.db"), check_same_thread=False)
 DB.execute("CREATE TABLE IF NOT EXISTS messages(i INTEGER PRIMARY KEY, role TEXT, text TEXT, shot INTEGER, t INTEGER)")
 DB.execute("CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT)")
 DB.execute("CREATE TABLE IF NOT EXISTS skills(name TEXT PRIMARY KEY, instructions TEXT, enabled INTEGER DEFAULT 1)")
+DB.execute("CREATE TABLE IF NOT EXISTS captcha_events(i INTEGER PRIMARY KEY AUTOINCREMENT, job TEXT, kind TEXT, url TEXT, t INTEGER)")
+DB.execute("CREATE TABLE IF NOT EXISTS job_checkpoints(job TEXT PRIMARY KEY, task TEXT, url TEXT, engine TEXT, t INTEGER)")
 try:
     DB.execute("ALTER TABLE messages ADD COLUMN data TEXT")
 except Exception:
@@ -1327,6 +1329,40 @@ def settings_del_token():
     return rel("../settings")
 
 
+
+
+SESSIONS_PATH = ROOT / "webapp" / "sessions.json"
+
+def load_sessions():
+    try:
+        if not SESSIONS_PATH.exists(): return {"cookies": [], "t": 0}
+        return json.loads(FERNET.decrypt(SESSIONS_PATH.read_bytes()).decode())
+    except Exception:
+        return {"cookies": [], "t": 0}
+
+def save_sessions(cookies):
+    import os as _os
+    keep = {}
+    for c in cookies:
+        if not isinstance(c, dict) or not c.get("name"): continue
+        keep[(c.get("domain", ""), c.get("path", "/"), c["name"])] = c
+    data = {"cookies": list(keep.values()), "t": time.time()}
+    SESSIONS_PATH.write_bytes(FERNET.encrypt(json.dumps(data).encode()))
+    try: _os.chmod(SESSIONS_PATH, 0o600)
+    except Exception: pass
+    return len(keep)
+
+@app.route("/job/<job>/cookies", methods=["GET", "POST"])
+def job_cookies(job):
+    job_auth(job)
+    if request.method == "GET":
+        return jsonify(load_sessions())
+    d = request.get_json(force=True)
+    n = save_sessions(d.get("cookies", []))
+    DB.execute("INSERT INTO captcha_events(job,kind,url,t) VALUES(?,?,?,?)", (job, "session_saved", "", int(time.time()))); DB.commit()
+    return jsonify(ok=True, count=n)
+
+
 @app.route("/job/<job>/secrets")
 def job_secrets(job):
     if OPEN: abort(404)
@@ -1494,6 +1530,16 @@ def job_auth(job):
         abort(403)
 
 
+
+
+@app.route("/challengetest")
+@need_login
+def challengetest():
+    return render_template_string("""<!doctype html><html><head><title>Just a moment...</title></head>
+<body><div id="challenge-stage" style="padding:80px;text-align:center;font-family:sans-serif">
+<h1>Verify you are human</h1><p>Checking your browser... this test page clears itself in 25s.</p></div>
+<script>setTimeout(function(){location.href="/healthz"},25000)</script></body></html>""")
+
 @app.route("/job/<job>/event", methods=["POST"])
 def job_event(job):
     job_auth(job)
@@ -1519,6 +1565,27 @@ def job_event(job):
     elif k == "ask":
         with LOCK: j["ask"] = t; j["status"] = "asking"
         add("system", ("Job " + job[:4] + " needs you: " if STATE.get("job") != job else "Needs you: ") + t)
+    elif k == "captcha":
+        with LOCK:
+            j["ask"] = t; j["status"] = "asking"
+            DB.execute("INSERT INTO captcha_events(job,kind,url,t) VALUES(?,?,?,?)", (job, "detected", t[:200], int(time.time())))
+            DB.execute("INSERT OR REPLACE INTO job_checkpoints(job,task,url,engine,t) VALUES(?,?,?,?,?)", (job, j.get("task", "")[:500], t[:200], j.get("engine", ""), int(time.time())))
+            DB.commit()
+        add("system", "\u26a0\ufe0f Captcha / human-check mila (" + t[:120] + "). Live preview me solve karke Continue dabao - solve hote hi task khud wapas chalu ho jayega.")
+    elif k == "captcha_cleared":
+        with LOCK:
+            j["ask"] = None
+            if j["status"] == "asking": j["status"] = "running"
+            DB.execute("INSERT INTO captcha_events(job,kind,url,t) VALUES(?,?,?,?)", (job, "cleared", t[:200], int(time.time())))
+            DB.execute("DELETE FROM job_checkpoints WHERE job=?", (job,)); DB.commit()
+        add("system", "Captcha solve ho gaya - task wapas chalu. " + t[:80])
+    elif k in ("captcha_timeout", "captcha_cancelled"):
+        with LOCK:
+            j["ask"] = None
+            if j["status"] == "asking": j["status"] = "running"
+            DB.execute("INSERT INTO captcha_events(job,kind,url,t) VALUES(?,?,?,?)", (job, k.replace("captcha_", ""), t[:200], int(time.time())))
+            DB.execute("DELETE FROM job_checkpoints WHERE job=?", (job,)); DB.commit()
+        add("system", "Challenge " + ("time-out ho gaya." if k == "captcha_timeout" else "cancel kiya.") + " " + t[:80])
     elif k == "answer":
         with LOCK:
             j["status"] = "done"; j["ask"] = None
