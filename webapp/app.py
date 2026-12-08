@@ -172,7 +172,7 @@ def skill_import(url):
         name = (nm.group(1).strip("/").split("/")[-1] if nm and nm.group(1) else "imported-skill").lower()
     name = re.sub(r"[^\w -]", "", name)[:40].strip().lower() or "imported-skill"
     ins = ((desc + "\n") if desc else "") + body.strip()
-    ins = ins[:2000]
+    ins = ins[:3000]
     if len(load_skills()) >= 20 and not any(s["name"] == name for s in load_skills()):
         return "Skill limit full hai (20). Pehle koi purani skill delete karo."
     DB.execute("INSERT INTO skills(name, instructions, enabled) VALUES(?,?,1) "
