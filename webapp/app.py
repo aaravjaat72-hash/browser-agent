@@ -581,7 +581,7 @@ def nv_chat(messages, max_tokens=800, temperature=0.4, model=None):
                        "temperature": temperature}).encode()
     req = urllib.request.Request("https://integrate.api.nvidia.com/v1/chat/completions", body,
                                  {"Authorization": "Bearer " + CFG["nvidia_key"], "Content-Type": "application/json"}, method="POST")
-    return json.loads(urllib.request.urlopen(req, timeout=90).read())["choices"][0]["message"]["content"]
+    return json.loads(urllib.request.urlopen(req, timeout=150).read())["choices"][0]["message"]["content"]
 
 
 def update_memory():
@@ -659,10 +659,15 @@ def lang_line_for():
 
 
 def handle(text):
-    try:
-        reply = llm_chat()
-    except Exception as e:
-        add("system", "Chat model error: " + str(e)[:150]); return
+    reply = None
+    for _attempt in range(2):
+        try:
+            reply = llm_chat()
+            break
+        except Exception as e:
+            err = str(e)[:150]
+    if reply is None:
+        add("system", "Chat model error: " + err); return
     tool_line = None
     for line in reply.splitlines():
         if line.strip().upper().startswith("TOOL:"):
