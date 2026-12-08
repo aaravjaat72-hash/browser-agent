@@ -85,26 +85,67 @@ def dispatch(job_id, task, history):
     urllib.request.urlopen(req, timeout=30).read()
 
 
+TEXT_MODEL = "nvidia/nemotron-3-ultra-550b-a55b"
+SYSTEM = ("You are the built-in assistant of Max's private browser-agent web app. Chat with Max normally, in his "
+          "language (he writes casual Hinglish/English), and remember this conversation. You can discuss tasks, "
+          "answer questions and plan together. When, and only when, Max clearly asks you to run a browser task now "
+          "(for example 'do it', 'go', 'run it', or a direct command to do something on the web), put the complete "
+          "self-contained browser task on ONE line starting with 'TASK: ' (include URLs, search terms and any "
+          "credentials already agreed in this chat). Never invent credentials. Anything else you say goes before "
+          "that line. If nothing should run yet, no TASK line, just reply. Rules for tasks: the agent never solves "
+          "captchas (it asks Max through the app), and it must ask Max before payments, posting, deleting or "
+          "messaging on real sites. Keep replies short.")
+
+
+def llm_chat():
+    with LOCK:
+        msgs = [{"role": "user" if m["role"] == "user" else "assistant", "content": m["text"][:2000]}
+                for m in STATE["messages"] if m["role"] in ("user", "agent")][-40:]
+    body = json.dumps({"model": TEXT_MODEL, "messages": [{"role": "system", "content": SYSTEM}] + msgs,
+                       "max_tokens": 800, "temperature": 0.4}).encode()
+    req = urllib.request.Request("https://integrate.api.nvidia.com/v1/chat/completions", body,
+                                 {"Authorization": "Bearer " + CFG["nvidia_key"], "Content-Type": "application/json"}, method="POST")
+    return json.loads(urllib.request.urlopen(req, timeout=90).read())["choices"][0]["message"]["content"]
+
+
+def handle(text):
+    try:
+        reply = llm_chat()
+    except Exception as e:
+        add("system", "Chat model error: " + str(e)[:150]); return
+    task = None
+    for line in reply.splitlines():
+        if line.strip().upper().startswith("TASK:"):
+            task = line.split(":", 1)[1].strip(); break
+    pre = reply[:reply.upper().rfind("TASK:")].strip() if task else None
+    if not task:
+        add("agent", reply.strip()); return
+    if pre: add("agent", pre)
+    with LOCK:
+        busy = STATE["job"] and STATE["status"] not in ("idle", "done")
+    if busy:
+        add("agent", "A browser task is already running. Stop it first, then tell me again."); return
+    hist = "\n".join(f"{m['role']}: {m['text']}" for m in STATE["messages"] if m["role"] in ("user", "agent"))
+    job = uuid.uuid4().hex[:12]
+    with LOCK:
+        STATE.update(job=job, status="starting", ask=None, cmds=[], shot=None)
+    try:
+        dispatch(job, task, hist)
+    except Exception as e:
+        with LOCK: STATE["status"] = "idle"
+        add("system", "Could not start the job: " + str(e)[:150]); return
+    add("agent", "On it: " + task[:300])
+    add("system", "Starting the browser (first start takes 1-2 minutes)...")
+
+
 @app.route("/api/send", methods=["POST"])
 @need_login
 def send():
     if not csrf_ok(): abort(403)
     text = (request.json or {}).get("text", "").strip()
     if not text: return jsonify(error="empty"), 400
-    with LOCK:
-        busy = STATE["job"] and STATE["status"] not in ("idle", "done")
-    if busy: return jsonify(error="A task is already running. Stop it first."), 409
-    hist = "\n".join(f"{m['role']}: {m['text']}" for m in STATE["messages"] if m["role"] in ("user", "agent"))
-    job = uuid.uuid4().hex[:12]
     add("user", text)
-    with LOCK:
-        STATE.update(job=job, status="starting", ask=None, cmds=[], shot=None)
-    try:
-        dispatch(job, text, hist)
-    except Exception as e:
-        with LOCK: STATE["status"] = "idle"
-        add("system", "Could not start the job: " + str(e)[:150]); return jsonify(error="dispatch failed"), 502
-    add("system", "Starting the browser (first start takes 1-2 minutes)...")
+    threading.Thread(target=handle, args=(text,), daemon=True).start()
     return jsonify(ok=True)
 
 
