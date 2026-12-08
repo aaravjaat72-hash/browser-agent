@@ -13,6 +13,9 @@ jobs:
     steps:
       - name: system deps
         run: sudo apt-get update -qq && sudo apt-get install -y -qq espeak-ng ffmpeg
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - name: python deps
         run: pip install -q "kokoro>=0.9.2" soundfile edge-tts
       - name: generate kokoro
