@@ -56,6 +56,12 @@ h1 span{color:var(--cyan)}
 #message::placeholder{color:#a5afae}
 .send{width:45px;height:45px;flex:none;border:0;border-radius:50%;display:grid;place-items:center;background:var(--blue);box-shadow:0 0 22px rgba(40,120,255,.25)}
 .send svg{width:23px;height:23px;fill:none;stroke:white;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+.mic{display:none;background:rgba(255,255,255,.08);box-shadow:none}
+.mic svg{stroke:#cfe6e2}
+.mic.on{background:rgba(255,90,90,.25)}
+.mic.on svg{stroke:#ff8a8a}
+#speak.on{border-color:rgba(20,216,197,.5);color:var(--cyan)}
+#speak.on svg{stroke:var(--cyan)}
 @media(min-width:700px){.app{max-width:760px;margin:0 auto;border-left:1px solid #141a19;border-right:1px solid #141a19}.main{padding-left:8%;padding-right:8%}.header{padding-left:6%;padding-right:6%}.composer-area{padding-left:5%;padding-right:5%}}
 @media(max-height:680px){.orbit{width:80px;height:80px;margin-bottom:15px}.logo{font-size:52px}.subtitle{margin-bottom:20px}.suggestion{min-height:56px}.main{padding-top:4px;padding-bottom:8px}}
 </style>
@@ -65,7 +71,10 @@ h1 span{color:var(--cyan)}
 <header class="header">
     <button class="round" id="takeover" title="Take over the browser"><svg viewBox="0 0 24 24"><path d="M9 11.5a5.5 5.5 0 1 1 11 0v6a2.5 2.5 0 0 1-5 0v-6M4 21l5-5"/></svg>Take over</button>
     <div class="brand"><span class="brand-mark">✳</span><span>Nova AI</span><span id=st>idle</span></div>
+    <div style="display:flex;gap:8px">
+    <button class="round" id="speak" title="Read replies aloud" style="min-width:49px"><svg viewBox="0 0 24 24"><path d="M4 10v4h4l5 4V6l-5 4H4z"/><path d="M16.5 8.5a5 5 0 0 1 0 7"/></svg></button>
     <button class="round stop" id="stop" title="Stop the task"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>Stop</button>
+  </div>
   </header>
   <main class="main">
     <div id=prev><img id=img alt="live browser preview"></div>
@@ -86,6 +95,7 @@ h1 span{color:var(--cyan)}
     <div id=askbar></div>
     <form class="composer" id="form">
       <input id="message" placeholder="Message Nova..." autocomplete="off" aria-label="Message">
+      <button class="send mic" type="button" id="mic" aria-label="Voice input"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
       <button class="send" type="submit" aria-label="Send"><svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
     </form>
   </div>
@@ -99,10 +109,17 @@ document.querySelectorAll('.suggestion').forEach(btn=>btn.addEventListener('clic
 async function api(p,b){const r=await fetch(p,{method:b?'POST':'GET',headers:{'Content-Type':'application/json','X-CSRF':CSRF},body:b?JSON.stringify(b):undefined});return r}
 $('form').addEventListener('submit',async e=>{e.preventDefault();const text=input.value.trim();if(!text)return;input.value='';const r=await api('api/send',{text});if(!r.ok){const j=await r.json();addBubble(j.error||'error','sys')}});
 $('takeover').addEventListener('click',()=>api('api/control',{type:'pause'}));
+let speakOn=false;
+$('speak').onclick=()=>{speakOn=!speakOn;$('speak').classList.toggle('on',speakOn);if(!speakOn&&window.speechSynthesis)speechSynthesis.cancel()};
+function say(t){if(!speakOn||!window.speechSynthesis||!t)return;const u=new SpeechSynthesisUtterance(t.slice(0,500));u.lang=/[\u0900-\u097F]/.test(t)?'hi-IN':'en-IN';speechSynthesis.cancel();speechSynthesis.speak(u)}
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+if(SR){const mic=$('mic');mic.style.display='grid';let rec=null,on=false;
+mic.onclick=()=>{if(on){rec.stop();return}rec=new SR();rec.lang='en-IN';rec.interimResults=true;on=true;mic.classList.add('on');rec.onresult=e=>{input.value=Array.from(e.results).map(r=>r[0].transcript).join('')};rec.onend=()=>{on=false;mic.classList.remove('on')};rec.onerror=rec.onend;try{rec.start()}catch(x){on=false;mic.classList.remove('on')}};}
 $('stop').addEventListener('click',()=>api('api/control',{type:'stop'}));
 $('img').onclick=e=>{const r=e.target.getBoundingClientRect();const x=(e.clientX-r.left)/r.width*1280,y=(e.clientY-r.top)/r.height*800;api('api/control',{type:'click',x:x,y:y})};
 async function poll(){try{const j=await (await api('api/state?since='+since)).json();
-j.messages.forEach(m=>{since=m.i;addBubble(m.text,m.role=='system'?'sys':(m.role=='user'?'user':'ai'),m.shot)});
+const fresh=since!==0;
+j.messages.forEach(m=>{const wasFresh=fresh;since=m.i;const kind=m.role=='system'?'sys':(m.role=='user'?'user':'ai');addBubble(m.text,kind,m.shot);if(wasFresh&&kind=='ai'&&m.text)say(m.text)});
 $('st').textContent=j.status;
 $('askbar').style.display=j.status=='asking'?'block':'none';$('askbar').textContent=j.ask?('Nova needs you: '+j.ask+' — type your answer below and send.'):'';
 if(j.shot_n!=shotN){shotN=j.shot_n;$('prev').style.display='block';$('img').src='api/shot?'+shotN}

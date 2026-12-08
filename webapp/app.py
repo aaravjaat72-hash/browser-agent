@@ -1,6 +1,6 @@
 """Private web chat for the browser agent. Login protected. Relays tasks to GitHub Actions and shows the live preview.
 Config comes from config.json (not committed): user, pw_hash (scrypt, "salt$hash" hex), session_secret, job_secret, gh_token, repo."""
-import os, json, time, uuid, hmac, hashlib, secrets, threading, urllib.request
+import os, json, time, uuid, hmac, hashlib, secrets, threading, urllib.request, urllib.parse
 from flask import Flask, request, jsonify, session, redirect, render_template, Response, abort, url_for
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -145,6 +145,25 @@ def dispatch(job_id, task, history):
     urllib.request.urlopen(req, timeout=30).read()
 
 
+def store_shot(img):
+    with LOCK:
+        STATE["shot_id"] += 1
+        STATE["shots"][STATE["shot_id"]] = img
+        while len(STATE["shots"]) > 12:
+            del STATE["shots"][min(STATE["shots"])]
+        return STATE["shot_id"]
+
+
+def gen_image(prompt):
+    url = ("https://image.pollinations.ai/prompt/" + urllib.parse.quote(prompt[:700]) +
+           "?width=1024&height=1024&nologo=true")
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    data = urllib.request.urlopen(req, timeout=150).read()
+    if len(data) < 5000:
+        raise ValueError("image service returned an error")
+    return data
+
+
 TEXT_MODEL = "nvidia/nemotron-3-ultra-550b-a55b"
 SYSTEM = ("You are the built-in assistant of Max's private browser-agent web app. Chat with Max normally, in his "
           "language (he writes casual Hinglish/English), and remember this conversation. You can discuss tasks, "
@@ -159,7 +178,9 @@ SYSTEM = ("You are the built-in assistant of Max's private browser-agent web app
           "You CAN act on the web through tasks: a request for a screenshot or anything on a site (\"screenshot bhej do\", \"ss do\", \"open this site\") "
           "is a clear task command, so emit the TASK line right away (for a screenshot: go to the site and take a screenshot of the page). "
           "Screenshots are shown to Max in the chat automatically when the task finishes. Never say you cannot take actions or that Max must "
-          "use his own browser. When the request is clear, never reply with a menu of options: just run it.")
+          "use his own browser. When the request is clear, never reply with a menu of options: just run it. "
+          "If Max asks you to create, draw or generate a picture or image (not a screenshot of a site), put the image description on ONE line "
+          "starting with \"IMAGE: \" (write a detailed English prompt for the picture). It is generated and shown in the chat automatically. Anything you say goes before that line. Use TASK for doing things on websites and IMAGE for creating pictures.")
 
 
 def llm_chat():
@@ -182,11 +203,22 @@ def handle(text):
         reply = llm_chat()
     except Exception as e:
         add("system", "Chat model error: " + str(e)[:150]); return
-    task = None
+    task = image = None
     for line in reply.splitlines():
-        if line.strip().upper().startswith("TASK:"):
+        u = line.strip().upper()
+        if u.startswith("TASK:"):
             task = line.split(":", 1)[1].strip(); break
-    pre = reply[:reply.upper().rfind("TASK:")].strip() if task else None
+        if u.startswith("IMAGE:"):
+            image = line.split(":", 1)[1].strip(); break
+    marker = "TASK:" if task else ("IMAGE:" if image else None)
+    pre = reply[:reply.upper().rfind(marker)].strip() if marker else None
+    if image:
+        if pre: add("agent", pre)
+        try:
+            add("agent", "", shot=store_shot(gen_image(image)))
+        except Exception as e:
+            add("agent", "Image nahi ban payi (" + str(e)[:100] + "). Thodi der me phir try karo.")
+        return
     if not task:
         add("agent", reply.strip()); return
     if pre: add("agent", pre)
