@@ -89,9 +89,210 @@ def skill_command(text):
     if re.match(r"(?i)^skills?\s*(list|dikhao|batao|kya hai)?\s*$", t):
         sk = load_skills()
         if not sk:
-            return "Abhi koi skill nahi hai. Add karne ke liye: 'skill add <naam>: <instructions>'."
-        lines = ["- %s (%s): %s" % (s["name"], "ON" if s["enabled"] else "OFF", s["instructions"][:80]) for s in sk]
+            return "Abhi koi skill nahi hai. Add karne ke liye: 'skill add <naam>: <instructions>' ya GitHub se 'skill import <link>'."
+        lines = ["- %s (%s): %s" % (s["name"], "ON" if s["enabled"] else "OFF", s["instructions"][:80].replace("\n", " ")) for s in sk]
         return "Tumhari skills (%d):\n" % len(sk) + "\n".join(lines)
+    m = re.match(r"(?i)^skill\s+import\s+(\S+)$", t)
+    if m:
+        try:
+            return skill_import(m.group(1))
+        except Exception as e:
+            return "Skill import nahi hui (" + str(e)[:100] + ")."
+    return None
+
+
+def gh_token():
+    for t in load_tokens():
+        if t.get("service") == "github":
+            return t.get("token") or ""
+    return ""
+
+
+def gh_get(url):
+    req = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json", "User-Agent": "nova"}
+                                 | ({"Authorization": "Bearer " + gh_token()} if gh_token() else {}))
+    return urllib.request.urlopen(req, timeout=20).read()
+
+
+def raw_url_for(inp):
+    """Turn a GitHub repo/folder/blob/raw URL into candidate raw SKILL.md URLs."""
+    u = inp.strip()
+    if "raw.githubusercontent.com" in u:
+        return [u]
+    m = re.match(r"(?i)https?://github\.com/([\w.-]+)/([\w.-]+)(?:/(?:blob|tree)/([^/]+)(/.*)?)?/?$", u)
+    if not m:
+        return []
+    owner, repo, branch, path = m.group(1), m.group(2).removesuffix(".git"), m.group(3) or "main", (m.group(4) or "").strip("/")
+    cands = []
+    if path.upper().endswith("SKILL.MD"):
+        cands.append((branch, path))
+    else:
+        cands.append((branch, (path + "/SKILL.md").strip("/")))
+        cands.append((branch, "SKILL.md"))
+    return ["https://raw.githubusercontent.com/%s/%s/%s/%s" % (owner, repo, b, p) for b, p in cands]
+
+
+def skill_import(url):
+    """Import a Claude-format SKILL.md from a GitHub URL. Returns reply text."""
+    cands = raw_url_for(url)
+    if not cands:
+        return "Samjha nahi - GitHub link do (repo, folder ya SKILL.md file ka)."
+    body = None
+    for cu in cands:
+        try:
+            req = urllib.request.Request(cu, headers={"User-Agent": "nova"})
+            raw = urllib.request.urlopen(req, timeout=20).read().decode("utf-8", "replace")
+            if len(raw) > 50:
+                body = raw; break
+        except Exception:
+            continue
+    if body is None:
+        # private repo fallback via GitHub API
+        m = re.match(r"(?i)https?://github\.com/([\w.-]+)/([\w.-]+)(?:/(?:blob|tree)/([^/]+)(/.*)?)?", url.strip())
+        if m and gh_token():
+            branch, path = m.group(3) or "main", (m.group(4) or "/SKILL.md").strip("/")
+            if not path.upper().endswith("SKILL.MD"): path = (path + "/SKILL.md").strip("/")
+            try:
+                meta = json.loads(gh_get("https://api.github.com/repos/%s/%s/contents/%s?ref=%s" % (
+                    m.group(1), m.group(2).removesuffix(".git"), urllib.parse.quote(path), branch)))
+                body = base64.b64decode(meta["content"]).decode("utf-8", "replace")
+            except Exception:
+                pass
+    if not body:
+        return "Us link pe SKILL.md nahi mila (ya repo private hai aur GitHub token kaam nahi kiya)."
+    name, desc = "", ""
+    fm = re.match(r"^---\s*\n(.*?)\n---\s*\n", body, re.S)
+    if fm:
+        for ln in fm.group(1).splitlines():
+            if ln.lower().startswith("name:"): name = ln.split(":", 1)[1].strip()
+            if ln.lower().startswith("description:"): desc = ln.split(":", 1)[1].strip()
+        body = body[fm.end():]
+    if not name:
+        nm = re.search(r"github\.com/[\w.-]+/[\w.-]+(?:/(?:blob|tree)/[^/]+/(.+?))?/?(?:SKILL\.md)?$", url.strip(), re.I)
+        name = (nm.group(1).strip("/").split("/")[-1] if nm and nm.group(1) else "imported-skill").lower()
+    name = re.sub(r"[^\w -]", "", name)[:40].strip().lower() or "imported-skill"
+    ins = ((desc + "\n") if desc else "") + body.strip()
+    ins = ins[:2000]
+    if len(load_skills()) >= 20 and not any(s["name"] == name for s in load_skills()):
+        return "Skill limit full hai (20). Pehle koi purani skill delete karo."
+    DB.execute("INSERT INTO skills(name, instructions, enabled) VALUES(?,?,1) "
+               "ON CONFLICT(name) DO UPDATE SET instructions=excluded.instructions, enabled=1", (name, ins))
+    DB.commit()
+    return "Skill '%s' import ho gayi (%d chars) aur ON hai." % (name, len(ins))
+
+
+def web_search_tool(query):
+    """DuckDuckGo HTML scrape, no key. Returns short result list text."""
+    req = urllib.request.Request("https://html.duckduckgo.com/html/?q=" + urllib.parse.quote(query[:200]),
+                                 headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120 Safari/537.36"})
+    html = urllib.request.urlopen(req, timeout=15).read().decode("utf-8", "replace")
+    out = []
+    for m in re.finditer(r'class="result__a"[^>]*>(.*?)</a>.*?class="result__snippet"[^>]*>(.*?)</a>', html, re.S):
+        title = re.sub(r"<[^>]+>", "", m.group(1)).strip()
+        snip = re.sub(r"<[^>]+>", "", m.group(2)).strip()
+        if title:
+            out.append("- %s: %s" % (title[:120], snip[:220]))
+        if len(out) >= 5:
+            break
+    return "\n".join(out) or "(no results)"
+
+
+def github_tool(inp):
+    """Small GitHub helper: search repos / list Max's repos / read a file."""
+    low = inp.lower()
+    try:
+        if any(w in low for w in ("mere repo", "my repo", "list repo", "repos dikhao", "repo list")):
+            repos = json.loads(gh_get("https://api.github.com/user/repos?per_page=20&sort=updated"))
+            return "\n".join("- %s (%s)" % (r["full_name"], (r.get("description") or "")[:60]) for r in repos[:20]) or "(no repos)"
+        q = re.sub(r"(?i)(github\s*(pe|par|me|mein)?\s*(search\s*)?(karo|kijiye)?)", "", inp).strip()[:120]
+        res = json.loads(gh_get("https://api.github.com/search/repositories?q=" + urllib.parse.quote(q) + "&per_page=5"))
+        return "\n".join("- %s ★%s: %s" % (r["full_name"], r["stargazers_count"], (r.get("description") or "")[:100])
+                         for r in res.get("items", [])[:5]) or "(no repos found)"
+    except Exception as e:
+        return "github error: " + str(e)[:100]
+
+
+def mcp_servers():
+    try:
+        return json.loads(get_meta("mcp_servers") or "[]")
+    except Exception:
+        return []
+
+
+def mcp_call(url, method, params, timeout=8):
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
+    req = urllib.request.Request(url, body, {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}, method="POST")
+    raw = urllib.request.urlopen(req, timeout=timeout).read().decode("utf-8", "replace")
+    if raw.lstrip().startswith("data:") or "\ndata:" in raw:
+        for ln in raw.splitlines():
+            if ln.startswith("data:"):
+                raw = ln[5:].strip(); break
+    return json.loads(raw)
+
+
+def mcp_tools_cached():
+    """Return [{name, desc, server}] for all configured MCP servers, cached in meta for 10 min."""
+    try:
+        cache = json.loads(get_meta("mcp_tools_cache") or "{}")
+        if time.time() - cache.get("t", 0) < 600:
+            return cache.get("tools", [])
+    except Exception:
+        pass
+    tools = []
+    for s in mcp_servers():
+        try:
+            r = mcp_call(s["url"], "tools/list", {})
+            for t in (r.get("result") or {}).get("tools", []):
+                tools.append({"name": t["name"], "desc": (t.get("description") or "")[:120], "server": s["url"]})
+        except Exception:
+            continue
+    try:
+        set_meta("mcp_tools_cache", json.dumps({"t": time.time(), "tools": tools}))
+    except Exception:
+        pass
+    return tools
+
+
+def run_tool(name, inp):
+    if name == "web_search":
+        return web_search_tool(inp)
+    if name == "github":
+        return github_tool(inp)
+    for t in mcp_tools_cached():
+        if t["name"] == name:
+            try:
+                args = json.loads(inp) if inp.strip().startswith("{") else {"input": inp, "query": inp}
+            except Exception:
+                args = {"input": inp}
+            r = mcp_call(t["server"], "tools/call", {"name": name, "arguments": args})
+            content = ((r.get("result") or {}).get("content") or [])
+            txt = " ".join(c.get("text", "") for c in content if isinstance(c, dict))
+            return txt[:2500] or json.dumps(r.get("result"))[:2500]
+    return "unknown tool: " + name
+
+
+def mcp_command(text):
+    t = text.strip()
+    m = re.match(r"(?i)^mcp\s+add\s+(\S+)\s+(https?://\S+)$", t)
+    if m:
+        sv = [s for s in mcp_servers() if s["name"] != m.group(1).lower()]
+        sv.append({"name": m.group(1).lower(), "url": m.group(2)})
+        set_meta("mcp_servers", json.dumps(sv)); set_meta("mcp_tools_cache", "{}")
+        try:
+            n = len(mcp_tools_cached())
+            return "MCP server '%s' add ho gaya - %d tools mile." % (m.group(1).lower(), n)
+        except Exception:
+            return "MCP server '%s' add ho gaya, par tools/list fail hua - URL check karo." % m.group(1).lower()
+    m = re.match(r"(?i)^mcp\s+(remove|delete|hata\s*do?)\s+(\S+)$", t)
+    if m:
+        sv = [s for s in mcp_servers() if s["name"] != m.group(2).lower()]
+        set_meta("mcp_servers", json.dumps(sv)); set_meta("mcp_tools_cache", "{}")
+        return "MCP server '%s' hata diya." % m.group(2).lower()
+    if re.match(r"(?i)^mcp\s*(list|dikhao)?$", t):
+        sv = mcp_servers()
+        if not sv:
+            return "Koi MCP server nahi. Add: 'mcp add <naam> <url>'."
+        return "MCP servers:\n" + "\n".join("- %s: %s" % (s["name"], s["url"]) for s in sv)
     return None
 
 
@@ -334,7 +535,10 @@ SYSTEM = ("You are the built-in assistant of Max's private browser-agent web app
           "starting with \"IMAGE: \" (write a detailed English prompt for the picture). It is generated and shown in the chat automatically. Anything you say goes before that line. Use TASK for doing things on websites and IMAGE for creating pictures. "
           "When Max refers to an image he sent or one you made (\"aisa hi ek aur banao\", \"make another like this\"), write the IMAGE prompt from that image's details in the chat so the new image matches its subject and style, keeping any changes he asks for. "
           "The word 'obscura' (Obscura engine) in Max's message only chooses which browser engine runs the task: it is still a normal "
-          "browser task, so emit the TASK line exactly as usual and do not mention engines to Max.")
+          "browser task, so emit the TASK line exactly as usual and do not mention engines to Max. "
+          "TOOLS: when answering needs current data from the web or a connected service, put ONE line starting with 'TOOL: ' like "
+          "'TOOL: web_search | <query>' or 'TOOL: <name> | <input>'; the tool result comes back to you and then you answer Max normally. "
+          "Never invent tool results. At most one TOOL line, and only when truly needed - otherwise just answer, or use TASK/IMAGE as usual.")
 
 
 HINDI_WORDS = set(("ka ki ke hai hain ho karo karna bhej bhejo batao bata bhai mera meri mere mujhe mujhko tum tu "
@@ -415,7 +619,28 @@ def llm_chat():
     skl = load_skills(enabled_only=True)
     skl_line = ("\nMax's custom skills - treat these as his standing instructions and follow them when relevant:\n" +
                 "\n".join("- %s: %s" % (s["name"], s["instructions"]) for s in skl)) if skl else ""
-    return nv_chat([{"role": "system", "content": SYSTEM + saved + lang_line + mem_line + skl_line}] + msgs)
+    tools = [{"name": "web_search", "desc": "search the public web (input: query)"},
+             {"name": "github", "desc": "look up things on GitHub / Max's repos (input: what to find)"}]
+    tools += mcp_tools_cached()
+    tools_line = "\nAvailable tools (use via the TOOL: line): " + "; ".join(
+        "%s - %s" % (t["name"], t.get("desc", "")) for t in tools[:15])
+    return nv_chat([{"role": "system", "content": SYSTEM + saved + lang_line + mem_line + skl_line + tools_line}] + msgs)
+
+
+def llm_chat_extra(prev_reply, tool_name, result):
+    msgs = [{"role": "system", "content": SYSTEM + lang_line_for() +
+             "\nThe tool %s returned this result:\n%s\nNow answer Max using it, in his language, short and direct. No more TOOL lines." % (tool_name, result[:2500])}]
+    with LOCK:
+        hist = [m for m in STATE["messages"] if m["role"] in ("user", "agent")][-8:]
+    for m in hist:
+        msgs.append({"role": "user" if m["role"] == "user" else "assistant", "content": (m["text"] or "")[:1000]})
+    return nv_chat(msgs, max_tokens=800)
+
+
+def lang_line_for():
+    lang = get_meta("lang") or "hinglish"
+    return ("\nMax's language for this conversation is Hinglish (romanized Hindi): reply in Hinglish." if lang == "hinglish"
+            else "\nMax's language for this conversation is English: reply in English.")
 
 
 def handle(text):
@@ -423,6 +648,20 @@ def handle(text):
         reply = llm_chat()
     except Exception as e:
         add("system", "Chat model error: " + str(e)[:150]); return
+    tool_line = None
+    for line in reply.splitlines():
+        if line.strip().upper().startswith("TOOL:"):
+            tool_line = line.split(":", 1)[1].strip(); break
+    if tool_line:
+        try:
+            tname, tinp = (tool_line.split("|", 1) + [""])[:2]
+            tname, tinp = tname.strip(), tinp.strip()
+            add("system", "Tool: " + tname)
+            result = run_tool(tname, tinp)
+            follow = llm_chat_extra(reply, tname, result)
+            if follow: reply = follow
+        except Exception as e:
+            reply = "Tool chalane me dikkat aayi (" + str(e)[:80] + "). Seedha jawab deta hoon: " + reply.replace("TOOL:", "").strip()[:200]
     task = image = None
     for line in reply.splitlines():
         u = line.strip().upper()
@@ -577,6 +816,11 @@ def send():
         sk_reply = skill_command(text)
     except Exception:
         sk_reply = None
+    if sk_reply is None:
+        try:
+            sk_reply = mcp_command(text)
+        except Exception:
+            sk_reply = None
     if sk_reply is not None:
         add("user", text)
         add("agent", sk_reply)
