@@ -1715,11 +1715,6 @@ def send():
             pass
         add("agent", "Theek hai, saari yaadein aur chat history clear kar di. Page ek baar reload kar lo.")
         return jsonify(ok=True)
-    if (re.search(r"(story|kahani|katha)", low) and re.search(r"(video|film|clip|banao|banavo|banaiye|bana do|chahiye|banake)", low)
-            and not re.search(r"(kholo|open|youtube|instagram|http)", low)):
-        add("user", text)
-        start_story(text)
-        return jsonify(ok=True)
     try:
         sk_reply = skill_command(text)
     except Exception:
@@ -1737,6 +1732,11 @@ def send():
     if sk_reply is not None:
         add("user", text)
         add("agent", sk_reply)
+        return jsonify(ok=True)
+    if (re.search(r"(story|kahani|katha)", low) and re.search(r"(video|film|clip|banao|banavo|banaiye|bana do|chahiye|banake)", low)
+            and not re.search(r"(kholo|open|youtube|instagram|http)", low)):
+        add("user", text)
+        start_story(text)
         return jsonify(ok=True)
     lang = detect_lang(text)
     if lang:
