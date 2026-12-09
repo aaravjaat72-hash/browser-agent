@@ -1357,6 +1357,9 @@ def handle(text, owner=False):
             except Exception as e:
                 reply = "Tool chalane me dikkat aayi (" + str(e)[:80] + "). Seedha jawab deta hoon: " + reply.replace("TOOL:", "").strip()[:200]
                 break
+        # tool follow-up answers are final text - never re-scan them for intent lines
+        add("agent", reply.strip())
+        return
     task = image = video = story = video3d = qrcode = None
     for line in reply.splitlines():
         u = line.strip().upper()
