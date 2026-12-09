@@ -1,3 +1,7 @@
+# EXPERIMENTAL / PARKED (Main approved 11:52 IST Dec 9): Motion Canvas prototype.
+# Not wired to any chat intent. Capture works but the scene timeline freezes after ~12s
+# (MC deterministic seek does not re-evaluate image nodes). Current FLUX + Ken Burns
+# renderer stays the production path. Revisit only if Max asks for timeline 2D animation.
 name: mc-proto
 on:
   workflow_dispatch:

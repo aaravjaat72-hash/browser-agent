@@ -633,6 +633,237 @@ def gen_qr(text):
     return data
 
 
+def _json_get(url, headers=None, timeout=20):
+    h = dict(BROWSER_UA)
+    if headers:
+        h.update(headers)
+    req = urllib.request.Request(url, headers=h)
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8", "ignore"))
+
+
+UNIT_FACTORS = {
+    "length": {"mm": 0.001, "millimeter": 0.001, "millimetre": 0.001, "cm": 0.01, "centimeter": 0.01,
+               "m": 1, "meter": 1, "metre": 1, "km": 1000, "kilometer": 1000, "kilometre": 1000,
+               "inch": 0.0254, "inches": 0.0254, "in": 0.0254, "ft": 0.3048, "foot": 0.3048,
+               "feet": 0.3048, "yard": 0.9144, "yards": 0.9144, "yd": 0.9144, "mile": 1609.344,
+               "miles": 1609.344, "mi": 1609.344, "nmi": 1852},
+    "mass": {"mg": 1e-06, "g": 0.001, "gram": 0.001, "kg": 1, "kilo": 1, "kilogram": 1, "tonne": 1000,
+             "ton": 1000, "quintal": 100, "lb": 0.45359237, "lbs": 0.45359237, "pound": 0.45359237,
+             "oz": 0.028349523125, "ounce": 0.028349523125},
+    "volume": {"ml": 0.001, "l": 1, "litre": 1, "liter": 1, "gallon": 3.785411784, "gal": 3.785411784,
+               "quart": 0.946352946, "pint": 0.473176473, "cup": 0.2365882365, "tbsp": 0.0147867648,
+               "tsp": 0.00492892159, "m3": 1000},
+    "area": {"sqm": 1, "m2": 1, "sqft": 0.09290304, "ft2": 0.09290304, "sqyd": 0.83612736,
+             "acre": 4046.8564224, "hectare": 10000, "ha": 10000, "sqkm": 1000000.0, "km2": 1000000.0,
+             "sqin": 0.00064516},
+    "speed": {"ms": 1, "mps": 1, "kmh": 0.277777778, "kph": 0.277777778, "mph": 0.44704,
+              "knot": 0.514444, "knots": 0.514444, "kt": 0.514444},
+    "data": {"byte": 1, "bytes": 1, "b": 1, "kb": 1000, "mb": 1000000.0, "gb": 1000000000.0,
+             "tb": 1000000000000.0, "kib": 1024, "mib": 1048576, "gib": 1073741824, "tib": 1099511627776},
+    "time": {"sec": 1, "second": 1, "s": 1, "min": 60, "minute": 60, "hour": 3600, "hr": 3600,
+             "day": 86400, "week": 604800},
+}
+TEMP_UNITS = {"c": 1, "celsius": 1, "centigrade": 1, "f": 1, "fahrenheit": 1, "k": 1, "kelvin": 1}
+
+
+def _norm_unit(u):
+    u = re.sub(r"\b(degrees?|deg)\b", " ", u.lower())
+    return re.sub(r"[^a-z0-9]", "", u)
+
+
+def _to_celsius(v, u):
+    if u in ("c", "celsius", "centigrade"):
+        return v
+    if u in ("f", "fahrenheit"):
+        return (v - 32) * 5.0 / 9.0
+    return v - 273.15
+
+
+def _from_celsius(c, u):
+    if u in ("c", "celsius", "centigrade"):
+        return c
+    if u in ("f", "fahrenheit"):
+        return c * 9.0 / 5.0 + 32
+    return c + 273.15
+
+
+def units_tool(inp):
+    s = (inp or "").strip().lower()
+    if not s:
+        return "Jaise likho: 10 km to miles, 5 kg in lb, 100 f to c"
+    num = re.search(r"-?\d+(?:\.\d+)?", s)
+    if not num:
+        return "Number nahi mila. Jaise: 10 km to miles"
+    val = float(num.group(0))
+    rest = s[num.end():]
+    m = re.search(r"([a-z0-9 ]+?)\s*(?:->|=>|=|\bto\b|\bin\b|\binto\b)\s*([a-z0-9 ]+)", rest)
+    if m:
+        u1, u2 = m.group(1), m.group(2)
+    else:
+        toks = [t for t in re.split(r"[\s,]+", rest.strip()) if t]
+        if len(toks) < 2:
+            return "Do units chahiye. Jaise: 10 km to miles"
+        u1, u2 = toks[0], toks[-1]
+    a, b = _norm_unit(u1), _norm_unit(u2)
+    if a in TEMP_UNITS and b in TEMP_UNITS:
+        out = _from_celsius(_to_celsius(val, a), b)
+        return "%.6g %s = %.6g %s" % (val, u1.strip(), out, u2.strip())
+    for dim, table in UNIT_FACTORS.items():
+        if a in table and b in table:
+            out = val * table[a] / table[b]
+            return "%.6g %s = %.6g %s (%s)" % (val, u1.strip(), out, u2.strip(), dim)
+    return "Ye units samajh nahi aaye (%s -> %s). Length, weight, volume, area, speed, data, time, temperature chalta hai." % (u1.strip(), u2.strip())
+
+
+def dates_tool(inp):
+    import datetime as dtmod
+    s = (inp or "").strip().lower()
+    if not s:
+        return "Jaise likho: 2026-01-07 to 2026-12-25, ya today + 45 days, ya age 2005-01-07"
+    today = dtmod.date.today()
+
+    def parse_date(tok):
+        tok = tok.strip()
+        if tok in ("today", "aaj", "now"):
+            return today
+        if tok in ("tomorrow", "kal"):
+            return today + dtmod.timedelta(days=1)
+        if tok in ("yesterday",):
+            return today - dtmod.timedelta(days=1)
+        m = re.fullmatch(r"(\d{4})-(\d{1,2})-(\d{1,2})", tok)
+        if m:
+            return dtmod.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        m = re.fullmatch(r"(\d{1,2})[-/](\d{1,2})[-/](\d{4})", tok)
+        if m:
+            return dtmod.date(int(m.group(3)), int(m.group(2)), int(m.group(1)))
+        return None
+
+    toks = re.findall(r"\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[-/]\d{1,2}[-/]\d{4}|today|aaj|tomorrow|yesterday", s)
+    ds = [d for d in (parse_date(t) for t in toks) if d]
+    if "age" in s and ds:
+        d0 = ds[0]
+        y = today.year - d0.year - ((today.month, today.day) < (d0.month, d0.day))
+        mth = (today.month - d0.month) % 12
+        if today.day < d0.day:
+            mth = (mth - 1) % 12
+        try:
+            anchor = d0.replace(year=d0.year + y) if not (d0.month == 2 and d0.day == 29) else d0.replace(year=d0.year + y, day=28)
+        except ValueError:
+            anchor = d0
+        dd = (today - anchor).days
+        return "Age on %s: %d years, %d months, %d days" % (today.isoformat(), y, mth, max(0, dd))
+    if len(ds) >= 2:
+        d1, d2 = ds[0], ds[1]
+        n = (d2 - d1).days
+        weeks = n / 7.0
+        return "%s (%s) se %s (%s) tak: %d din (%.1f hafte, %.1f mahine)" % (
+            d1.isoformat(), d1.strftime("%A"), d2.isoformat(), d2.strftime("%A"), n, weeks, n / 30.44)
+    if ds:
+        d1 = ds[0]
+        off = re.search(r"([+-])\s*(\d+)\s*(day|din|week|hafta|month|mahina|year|saal)s?", s)
+        if off:
+            sign = -1 if off.group(1) == "-" else 1
+            n = int(off.group(2)) * sign
+            unit = off.group(3)
+            if unit.startswith(("day", "din")):
+                d2 = d1 + dtmod.timedelta(days=n)
+            elif unit.startswith(("week", "hafta")):
+                d2 = d1 + dtmod.timedelta(weeks=n)
+            elif unit.startswith(("month", "mahina")):
+                d2 = d1 + dtmod.timedelta(days=round(n * 30.44))
+            else:
+                d2 = d1 + dtmod.timedelta(days=round(n * 365.25))
+            return "%s %+d %s = %s (%s)" % (d1.isoformat(), n, unit, d2.isoformat(), d2.strftime("%A"))
+        return "%s = %s, week ka %s. Aaj se %d din baad/pehle." % (
+            d1.isoformat(), d1.strftime("%d %B %Y"), d1.strftime("%A"), (d1 - today).days)
+    return "Date nahi mili. Jaise: 2026-01-07 to 2026-12-25"
+
+
+def dns_tool(inp):
+    parts = (inp or "").strip().split()
+    if not parts:
+        return "Domain chahiye. Jaise: example.com MX"
+    dom = re.sub(r"^https?://", "", parts[0].lower()).split("/")[0]
+    rtype = parts[1].upper() if len(parts) > 1 else "A"
+    if rtype not in ("A", "AAAA", "MX", "NS", "TXT", "CNAME", "SOA", "CAA"):
+        rtype = "A"
+    try:
+        d = _json_get("https://cloudflare-dns.com/dns-query?name=%s&type=%s" % (urllib.parse.quote(dom), rtype),
+                      {"Accept": "application/dns-json"})
+    except Exception as e:
+        return "DNS lookup fail: " + str(e)[:80]
+    ans = d.get("Answer") or []
+    if not ans:
+        return "%s ka %s record nahi mila (status %s)" % (dom, rtype, d.get("Status"))
+    out = ["%s %s records:" % (dom, rtype)]
+    for a in ans[:8]:
+        out.append("- " + str(a.get("data"))[:200])
+    return "\n".join(out)
+
+
+def rdap_tool(inp):
+    dom = re.sub(r"^https?://", "", (inp or "").strip().split(" ")[0].lower()).split("/")[0]
+    if not dom or "." not in dom:
+        return "Domain chahiye. Jaise: example.com"
+    try:
+        d = _json_get("https://rdap.org/domain/" + urllib.parse.quote(dom), timeout=25)
+    except Exception as e:
+        return "Domain info nahi mili (%s): %s" % (dom, str(e)[:80])
+    import datetime as dtmod
+    out = [dom]
+    for e in d.get("events") or []:
+        act = e.get("eventAction")
+        if act in ("registration", "expiration", "last changed"):
+            out.append("%s: %s" % (act, str(e.get("eventDate"))[:10]))
+    for ent in d.get("entities") or []:
+        if "registrar" in (ent.get("roles") or []):
+            v = ent.get("vcardArray") or []
+            if len(v) > 1:
+                for item in v[1]:
+                    if item and item[0] == "fn":
+                        out.append("registrar: " + str(item[3])[:80])
+    for e in d.get("events") or []:
+        if e.get("eventAction") == "registration":
+            try:
+                d0 = dtmod.date.fromisoformat(str(e.get("eventDate"))[:10])
+                age = (dtmod.date.today() - d0).days
+                out.append("age: %d din (%.1f saal)" % (age, age / 365.25))
+            except Exception:
+                pass
+    st = d.get("status")
+    if st:
+        out.append("status: " + ", ".join(st[:4]))
+    return "\n".join(out)
+
+
+def news_tool(inp):
+    import xml.etree.ElementTree as ET
+    q = (inp or "").strip()
+    if q:
+        url = "https://news.google.com/rss/search?q=%s&hl=en-IN&gl=IN&ceid=IN:en" % urllib.parse.quote(q)
+    else:
+        url = "https://news.google.com/rss?hl=en-IN&gl=IN&ceid=IN:en"
+    try:
+        req = urllib.request.Request(url, headers=BROWSER_UA)
+        raw = urllib.request.urlopen(req, timeout=25).read()
+    except Exception as e:
+        return "News fetch fail: " + str(e)[:80]
+    try:
+        root = ET.fromstring(raw)
+    except Exception as e:
+        return "News parse fail: " + str(e)[:80]
+    items = root.findall(".//item")[:6]
+    if not items:
+        return "Koi news nahi mili: " + (q or "top stories")
+    out = ["Top news" + (" (" + q + ")" if q else "") + ":"]
+    for it in items:
+        title = (it.findtext("title") or "").strip()
+        when = (it.findtext("pubDate") or "")[:16]
+        out.append("- " + title[:160] + ("  [" + when + "]" if when else ""))
+    return "\n".join(out)
+
+
 def run_tool(name, inp):
     if name == "web_search":
         return web_search_tool(inp)
@@ -668,6 +899,16 @@ def run_tool(name, inp):
         return calc_tool(inp)
     if name == "crypto":
         return crypto_tool(inp)
+    if name == "units":
+        return units_tool(inp)
+    if name == "dates":
+        return dates_tool(inp)
+    if name == "dns":
+        return dns_tool(inp)
+    if name == "rdap":
+        return rdap_tool(inp)
+    if name == "news":
+        return news_tool(inp)
     for t in mcp_tools_cached():
         if t["name"] == name:
             try:
@@ -949,7 +1190,8 @@ def dispatch_video3d(vid, path, prompt, seconds="5"):
 
 
 def gen_video3d(spec, raw):
-    path = "blender" if "blender" in raw.lower() else "hyperframes"
+    # Blender path disabled (Main approved 11:52): LLM scenes rendered flat green, so all 3D goes to HyperFrames.
+    path = "hyperframes"
     vid = uuid.uuid4().hex[:10]
     eta = "~10-12 min (Blender, realistic 540p)" if path == "blender" else "~1-2 min (three.js)"
     add("system", "3D video GitHub runner pe render ho raha hai (" + eta + "). Ready hote hi yahan aa jayega.")
@@ -1420,7 +1662,12 @@ def llm_chat():
              {"name": "dictionary", "desc": "English word meaning + example (input: word)"},
              {"name": "worldtime", "desc": "current date & time in any city (input: city name)"},
              {"name": "calc", "desc": "arithmetic calculation (input: expression like 45*12+340)"},
-             {"name": "crypto", "desc": "crypto price in USD + INR (input: coin name like bitcoin/eth)"}]
+             {"name": "crypto", "desc": "crypto price in USD + INR (input: coin name like bitcoin/eth)"},
+             {"name": "units", "desc": "convert units (input: 10 km to miles / 5 kg in lb / 100 f to c)"},
+             {"name": "dates", "desc": "date maths: days between two dates, weekday, date +N days, age (input: 2026-01-07 to 2026-12-25)"},
+             {"name": "dns", "desc": "DNS records of a domain (input: example.com MX)"},
+             {"name": "rdap", "desc": "domain registration info: registrar, created, expiry, age (input: example.com)"},
+             {"name": "news", "desc": "latest news headlines (input: topic, empty for India top stories)"}]
     tools += mcp_tools_cached()
     tools_line = "\nAvailable tools (use via the TOOL: line): " + "; ".join(
         "%s - %s" % (t["name"], t.get("desc", "")) for t in tools[:24])
