@@ -2135,6 +2135,7 @@ def handle(text, owner=False):
         except Exception: pass
     if task.upper().startswith("DEVTOOLS"):
         engine = "chromium"   # devtools.py is chromium-only by design
+    print("DBG-ENGINE", repr(task[:40]), engine, flush=True)
     job = uuid.uuid4().hex[:12]
     with LOCK:
         JOBS[job] = {"task": task, "engine": engine, "status": "starting", "ask": None,
