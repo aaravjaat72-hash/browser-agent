@@ -122,7 +122,8 @@ def explainer_job():
     outdir = os.path.join(WORK, "out")
     os.makedirs(outdir, exist_ok=True)
     started = time.time() - 5
-    cmd = ["node", "bin/cli.mjs", target, "--style", style, "--aspect", aspect, "--out", outdir]
+    final = os.path.join(outdir, "explainer.mp4")
+    cmd = ["node", "bin/cli.mjs", target, "--style", style, "--aspect", aspect, "--out", final]
     p = run(cmd, timeout=2400, check=False, cwd=root)
     print((p.stdout or "")[-1500:], flush=True)
     print((p.stderr or "")[-3000:], flush=True)
