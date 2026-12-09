@@ -1,0 +1,66 @@
+name: video3d
+on:
+  workflow_dispatch:
+    inputs:
+      path: { description: "blender or hyperframes", required: true }
+      seconds: { description: "video length", required: false, default: "5" }
+run-name: "3d ${{ inputs.path }}"
+permissions:
+  contents: read
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Blender install
+        if: inputs.path == 'blender'
+        run: |
+          v=$(curl -s https://download.blender.org/release/Blender4.2/ | grep -o 'blender-4\.2\.[0-9]*-linux-x64\.tar\.xz' | sort -Vu | tail -1)
+          echo "using $v"
+          curl -sLO "https://download.blender.org/release/Blender4.2/$v"
+          tar xf "$v"
+          mv "${v%.tar.xz}" blender
+          ./blender/blender --version | head -1
+      - name: Blender render (Eevee via xvfb, Cycles fallback)
+        if: inputs.path == 'blender'
+        env:
+          SECONDS: ${{ inputs.seconds }}
+        run: |
+          start=$(date +%s)
+          mkdir -p /tmp/frames
+          ok=0
+          if command -v xvfb-run >/dev/null; then
+            ENGINE=BLENDER_EEVEE_NEXT timeout 900 xvfb-run -a ./blender/blender -b --python agent/blender_scene.py && ok=1 || echo "eevee failed, falling back to cycles"
+          fi
+          if [ "$ok" = 0 ]; then
+            rm -f /tmp/frames/*
+            ENGINE=CYCLES ./blender/blender -b --python agent/blender_scene.py
+          fi
+          ls /tmp/frames | head -2
+          ffmpeg -y -framerate 24 -i /tmp/frames/f%04d.png -c:v libx264 -pix_fmt yuv420p -crf 20 /tmp/blender-sample.mp4
+          echo "render wall seconds: $(( $(date +%s) - start ))"
+      - uses: actions/setup-node@v4
+        if: inputs.path == 'hyperframes'
+        with: { node-version: "22" }
+      - name: HyperFrames render (three.js composition)
+        if: inputs.path == 'hyperframes'
+        env:
+          SECONDS: ${{ inputs.seconds }}
+        run: |
+          start=$(date +%s)
+          node --version
+          mkdir -p /tmp/hf/assets
+          cp agent/hf_sample/index.html /tmp/hf/index.html
+          curl -sL -o /tmp/hf/assets/gsap.min.js https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/gsap.min.js
+          curl -sL -o /tmp/hf/assets/three.min.js https://cdn.jsdelivr.net/npm/three@0.149.0/build/three.min.js
+          cd /tmp/hf
+          npx --yes hyperframes render --json 2>&1 | tail -20
+          ls -la /tmp/hf
+          find /tmp/hf -name "*.mp4" -exec cp {} /tmp/hyperframes-sample.mp4 \;
+          echo "render wall seconds: $(( $(date +%s) - start ))"
+      - name: Upload sample
+        uses: actions/upload-artifact@v4
+        with:
+          name: video3d-${{ inputs.path }}
+          path: /tmp/${{ inputs.path }}-sample.mp4
