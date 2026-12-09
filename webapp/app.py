@@ -61,6 +61,38 @@ def load_skills(enabled_only=False):
         return []
 
 
+SKILL_STOP = set(("the a an and or of to in for on with is are be it this that your you my me i ka ki ke hai ho "
+                     "hain karo karna banao bana do de dena please mujhe mera meri ek aur ya nahi kya kaise kar").split())
+ALWAYS_SKILLS = ("humanizer",)
+
+
+def pick_skills(text, skills, k=3, max_chars=4500):
+    """Only the skills that match this message go into the prompt: every enabled skill on every
+    turn bloated the system prompt past 40k chars and hurt answer quality."""
+    msg = (text or "").lower()
+    toks = {w for w in re.findall(r"[a-z0-9\u0900-\u097f]{3,}", msg) if w not in SKILL_STOP}
+    scored = []
+    for sk in skills:
+        body = (sk["name"] + " " + sk["instructions"]).lower()
+        name = sk["name"].lower()
+        score = sum(1 for t in toks if t in body) + 3 * sum(1 for t in toks if t in name)
+        if name in ALWAYS_SKILLS:
+            score += 10
+        scored.append((score, sk))
+    scored.sort(key=lambda x: -x[0])
+    out, total = [], 0
+    for score, sk in scored:
+        if score <= 0:
+            continue
+        if out and total + len(sk["instructions"]) > max_chars:
+            break
+        out.append(sk)
+        total += len(sk["instructions"])
+        if len(out) >= k:
+            break
+    return out
+
+
 def skill_command(text):
     """Parse chat skill commands; returns the reply text, or None if not a skill command."""
     t = text.strip()
@@ -1875,11 +1907,14 @@ def llm_chat():
     lang = get_meta("lang") or "hinglish"
     lang_line = ("\nMax's language for this conversation is Hinglish (romanized Hindi): reply in Hinglish." if lang == "hinglish"
                  else "\nMax's language for this conversation is English: reply in English.")
-    mem = get_meta("memory")
+    mem = (get_meta("memory") or "")[:3500]
     mem_line = "\nThings you remember about Max from earlier conversations:\n" + mem if mem else ""
     skl = load_skills(enabled_only=True)
-    skl_line = ("\nMax's custom skills - treat these as his standing instructions and follow them when relevant:\n" +
-                "\n".join("- %s: %s" % (s["name"], s["instructions"]) for s in skl)) if skl else ""
+    last_user = next((m["content"] for m in reversed(msgs) if m["role"] == "user"), "")
+    picked = pick_skills(last_user, skl)
+    skl_line = ("\nMax's custom skills for this message (he has %d; only the relevant ones are shown here) - "
+                "treat them as his standing instructions:\n" % len(skl) +
+                "\n".join("- %s: %s" % (x["name"], x["instructions"]) for x in picked)) if picked else ""
     tools = [{"name": "web_search", "desc": "search the public web (input: query)"},
              {"name": "github", "desc": "search GitHub / list Max's repos (input: what to find)"},
              {"name": "github_create_repo", "desc": "create a repo (input: <naam> | private/public | description) - needs Max's confirmation"},
@@ -1907,7 +1942,7 @@ def llm_chat():
              {"name": "ifsc", "desc": "IFSC code se bank branch details (input: HDFC0000123)"}]
     tools += mcp_tools_cached()
     tools_line = "\nAvailable tools (use via the TOOL: line): " + "; ".join(
-        "%s - %s" % (t["name"], t.get("desc", "")) for t in tools[:24])
+        "%s - %s" % (t["name"], t.get("desc", "")) for t in tools[:30])
     return nv_chat([{"role": "system", "content": SYSTEM + saved + lang_line + mem_line + skl_line + tools_line}] + msgs)
 
 
