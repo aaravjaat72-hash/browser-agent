@@ -496,6 +496,143 @@ def transcribe_audio(path):
     return json.loads(urllib.request.urlopen(req, timeout=120).read()).get("text", "")
 
 
+BROWSER_UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"}
+
+
+def jget(url, timeout=30):
+    req = urllib.request.Request(url, headers=BROWSER_UA)
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read())
+
+
+WMO = {0: "clear sky", 1: "mostly clear", 2: "partly cloudy", 3: "overcast", 45: "fog", 48: "fog",
+       51: "light drizzle", 53: "drizzle", 55: "heavy drizzle", 61: "light rain", 63: "rain", 65: "heavy rain",
+       66: "freezing rain", 67: "freezing rain", 71: "light snow", 73: "snow", 75: "heavy snow", 77: "snow grains",
+       80: "light showers", 81: "showers", 82: "heavy showers", 85: "snow showers", 86: "snow showers",
+       95: "thunderstorm", 96: "thunderstorm with hail", 99: "thunderstorm with hail"}
+
+
+def geocode_city(name):
+    q = urllib.parse.quote((name or "").strip() or "Delhi")
+    g = jget("https://geocoding-api.open-meteo.com/v1/search?name=%s&count=1&language=en" % q)
+    return (g.get("results") or [None])[0]
+
+
+def weather_tool(inp):
+    r0 = geocode_city(inp)
+    if not r0:
+        return "City nahi mili: " + (inp or "")
+    w = jget("https://api.open-meteo.com/v1/forecast?latitude=%s&longitude=%s"
+             "&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m"
+             "&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=1"
+             % (r0["latitude"], r0["longitude"]))
+    c, d = w["current"], w["daily"]
+    return ("%s, %s: %s°C (feels %s°C), %s, humidity %s%%, wind %s km/h. Aaj: max %s°C, min %s°C, rain chance %s%%."
+            % (r0["name"], r0.get("country", ""), c["temperature_2m"], c["apparent_temperature"],
+               WMO.get(c.get("weather_code"), "?"), c["relative_humidity_2m"], c["wind_speed_10m"],
+               d["temperature_2m_max"][0], d["temperature_2m_min"][0], d["precipitation_probability_max"][0]))
+
+
+def currency_tool(inp):
+    m = re.match(r"(?i)^\s*([\d.,]+)?\s*([a-z]{3})\s*(?:to|in|->|=|mein|me)?\s*([a-z]{3})\s*$", (inp or "").strip())
+    if not m:
+        return "Format: 100 USD to INR (ya sirf USD INR)"
+    amt = float((m.group(1) or "1").replace(",", ""))
+    frm, to = m.group(2).upper(), m.group(3).upper()
+    d = jget("https://api.frankfurter.app/latest?amount=%s&from=%s&to=%s" % (amt, frm, to))
+    rate = (d.get("rates") or {}).get(to)
+    if rate is None:
+        return "Currency pair nahi mila: %s -> %s" % (frm, to)
+    return "%s %s = %s %s (ECB rate, %s)" % (amt, frm, round(rate, 2), to, d.get("date"))
+
+
+def wiki_tool(inp):
+    q = urllib.parse.quote((inp or "").strip().replace(" ", "_"))
+    for lang in ("en", "hi"):
+        try:
+            d = jget("https://%s.wikipedia.org/api/rest_v1/page/summary/%s" % (lang, q))
+            if d.get("extract"):
+                return ("[%s wiki] " % lang) + d["extract"][:900]
+        except Exception:
+            pass
+    return "Wikipedia pe nahi mila: " + (inp or "")
+
+
+def dict_tool(inp):
+    w = urllib.parse.quote((inp or "").strip().lower().split(" ")[0] if inp else "")
+    if not w:
+        return "Konsa word?"
+    d = jget("https://api.dictionaryapi.dev/api/v2/entries/en/" + w)
+    if not isinstance(d, list) or not d:
+        return "Definition nahi mili: " + (inp or "")
+    e = d[0]
+    out = [e.get("word", "")]
+    for m in (e.get("meanings") or [])[:2]:
+        defs = m.get("definitions") or []
+        if defs:
+            out.append("- (%s) %s" % (m.get("partOfSpeech", ""), defs[0].get("definition", "")))
+            if defs[0].get("example"):
+                out.append("  ex: " + defs[0]["example"])
+    return "\n".join(out)[:700]
+
+
+def time_tool(inp):
+    r0 = geocode_city(inp)
+    if not r0:
+        return "City nahi mili: " + (inp or "")
+    import datetime as dtmod
+    from zoneinfo import ZoneInfo
+    now = dtmod.datetime.now(ZoneInfo(r0.get("timezone") or "UTC"))
+    return "%s, %s: %s (%s)" % (r0["name"], r0.get("country", ""), now.strftime("%I:%M %p, %A %d %b %Y"), r0.get("timezone"))
+
+
+def calc_tool(inp):
+    import ast, operator
+    ops = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv,
+           ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod, ast.Pow: operator.pow,
+           ast.USub: operator.neg, ast.UAdd: operator.pos}
+    def ev(node):
+        if isinstance(node, ast.Expression):
+            return ev(node.body)
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+            return node.value
+        if isinstance(node, ast.BinOp) and type(node.op) in ops:
+            return ops[type(node.op)](ev(node.left), ev(node.right))
+        if isinstance(node, ast.UnaryOp) and type(node.op) in ops:
+            return ops[type(node.op)](ev(node.operand))
+        raise ValueError("unsupported")
+    expr = re.sub(r"[^0-9+\-*/().% ]", "", (inp or ""))
+    if not expr.strip():
+        return "Kya calculate karoon? (jaise 45*12+340)"
+    val = ev(ast.parse(expr, mode="eval"))
+    return "%s = %s" % (expr.strip(), round(val, 6) if isinstance(val, float) else val)
+
+
+COINS = {"btc": "bitcoin", "eth": "ethereum", "sol": "solana", "doge": "dogecoin", "xrp": "ripple",
+         "ada": "cardano", "bnb": "binancecoin", "usdt": "tether", "matic": "matic-network", "shib": "shiba-inu"}
+
+
+def crypto_tool(inp):
+    q = (inp or "bitcoin").strip().lower().split(" ")[0]
+    cid = COINS.get(q, q)
+    d = jget("https://api.coingecko.com/api/v3/simple/price?ids=%s&vs_currencies=usd,inr&include_24hr_change=true" % cid)
+    row = d.get(cid)
+    if not row:
+        return "Coin nahi mila: " + q
+    ch = row.get("usd_24h_change")
+    return "%s: $%s / ₹%s (24h: %s%.1f%%)" % (cid, row["usd"], row["inr"], "+" if (ch or 0) >= 0 else "", ch or 0)
+
+
+def gen_qr(text):
+    url = ("https://api.qrserver.com/v1/create-qr-code/?size=512x512&margin=16&qzone=1&data="
+           + urllib.parse.quote(text[:900]))
+    req = urllib.request.Request(url, headers=BROWSER_UA)
+    data = urllib.request.urlopen(req, timeout=60).read()
+    if len(data) < 500:
+        raise ValueError("QR service returned an error")
+    return data
+
+
 def run_tool(name, inp):
     if name == "web_search":
         return web_search_tool(inp)
@@ -517,6 +654,20 @@ def run_tool(name, inp):
         return tempmail_read_tool(inp)
     if name == "read_url":
         return read_url_tool(inp)
+    if name == "weather":
+        return weather_tool(inp)
+    if name == "currency":
+        return currency_tool(inp)
+    if name == "wiki":
+        return wiki_tool(inp)
+    if name == "dictionary":
+        return dict_tool(inp)
+    if name == "worldtime":
+        return time_tool(inp)
+    if name == "calc":
+        return calc_tool(inp)
+    if name == "crypto":
+        return crypto_tool(inp)
     for t in mcp_tools_cached():
         if t["name"] == name:
             try:
@@ -1005,6 +1156,7 @@ SYSTEM = ("You are the built-in assistant of Max's private browser-agent web app
           "(the topic plus language/length if he specified). It is produced scene by scene and appears as a playable story in the chat automatically. "
           "If Max asks to create a short single video clip (a few seconds, no scenes or story), put the video description on ONE line starting with \"VIDEO: \" (detailed English prompt). It is generated and shown in the chat automatically. "
           "If Max asks for a 3D video, 3D clip, 3D animation or realistic 3D render (words like 3D, three.js, blender), put the 3D scene description on ONE line starting with \"VIDEO3D: \" (detailed English prompt). It renders on the runner and appears in the chat when ready. "
+          "If Max asks for a QR code (qr banao, qr code), put the exact content (link or text) on ONE line starting with \"QRCODE: \". The QR image is shown in the chat automatically. "
           "Engine words in Max's message ('obscura', 'firefox', 'webkit', 'safari', 'chromium', 'chrome') only choose which browser engine runs the task: it is still a normal "
           "browser task, so emit the TASK line exactly as usual and do not mention engines to Max. "
           "TOOLS: when answering needs current data from the web or a connected service, put ONE line starting with 'TOOL: ' like "
@@ -1131,10 +1283,17 @@ def llm_chat():
              {"name": "tempmail_create", "desc": "create a disposable email inbox for a signup (no input) - max 3/day; ALWAYS tell Max in the reply which site/account this inbox is for BEFORE using it"},
              {"name": "tempmail_list", "desc": "list mails in the temp inbox (no input)"},
              {"name": "tempmail_read", "desc": "read mail N and extract verification links/codes (input: number, default 1)"},
-             {"name": "read_url", "desc": "read any web page as clean text (input: URL) - use for articles, docs, prices, anything on a page"}]
+             {"name": "read_url", "desc": "read any web page as clean text (input: URL) - use for articles, docs, prices, anything on a page"},
+             {"name": "weather", "desc": "current weather + today's max/min for any city (input: city name)"},
+             {"name": "currency", "desc": "convert money between currencies (input: 100 USD to INR)"},
+             {"name": "wiki", "desc": "Wikipedia summary of a topic (input: topic)"},
+             {"name": "dictionary", "desc": "English word meaning + example (input: word)"},
+             {"name": "worldtime", "desc": "current date & time in any city (input: city name)"},
+             {"name": "calc", "desc": "arithmetic calculation (input: expression like 45*12+340)"},
+             {"name": "crypto", "desc": "crypto price in USD + INR (input: coin name like bitcoin/eth)"}]
     tools += mcp_tools_cached()
     tools_line = "\nAvailable tools (use via the TOOL: line): " + "; ".join(
-        "%s - %s" % (t["name"], t.get("desc", "")) for t in tools[:15])
+        "%s - %s" % (t["name"], t.get("desc", "")) for t in tools[:24])
     return nv_chat([{"role": "system", "content": SYSTEM + saved + lang_line + mem_line + skl_line + tools_line}] + msgs)
 
 
@@ -1198,9 +1357,11 @@ def handle(text, owner=False):
             except Exception as e:
                 reply = "Tool chalane me dikkat aayi (" + str(e)[:80] + "). Seedha jawab deta hoon: " + reply.replace("TOOL:", "").strip()[:200]
                 break
-    task = image = video = story = video3d = None
+    task = image = video = story = video3d = qrcode = None
     for line in reply.splitlines():
         u = line.strip().upper()
+        if u.startswith("QRCODE:"):
+            qrcode = line.split(":", 1)[1].strip(); break
         if u.startswith("TASK:"):
             task = line.split(":", 1)[1].strip(); break
         if u.startswith("IMAGE:"):
@@ -1225,6 +1386,13 @@ def handle(text, owner=False):
     if story:
         if pre: add("agent", pre)
         start_story(story)
+        return
+    if qrcode:
+        if pre: add("agent", pre)
+        try:
+            add("agent", "", shot=store_shot(gen_qr(qrcode)))
+        except Exception as e:
+            add("agent", "QR nahi ban paya (" + str(e)[:100] + ").")
         return
     if video3d:
         if pre: add("agent", pre)
