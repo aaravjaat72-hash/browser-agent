@@ -1519,10 +1519,17 @@ def gen_heavy(spec, raw):
     if action == "filmassemble":
         params = {}
         if len(parts) > 1:
-            for kv in parts[1].split(","):
+            last = None
+            for kv in parts[1].replace(" ; ", ",").split(","):
+                kv = kv.strip()
+                if not kv:
+                    continue
                 if "=" in kv:
                     k, v = kv.split("=", 1)
-                    params[k.strip().lower()] = v.strip()
+                    last = k.strip().lower()
+                    params[last] = v.strip()
+                elif kv.startswith("http") and last:
+                    params[last] = params[last] + "," + kv
         clips = [x.strip() for x in str(params.get("clips") or "").replace(" ", ",").split(",") if x.strip().startswith("http")]
         if not clips:
             add("agent", "Assemble ke liye clips chahiye: HEAVY: filmassemble | clips=<url1>,<url2> | aspect=16:9,xfade=0.4")
