@@ -965,7 +965,7 @@ def numwords_tool(inp):
     s0 = (inp or "").strip()
     if not s0:
         return "Number do. Jaise: 1234567 ya 2500 rupees hindi"
-    m = re.search(r"-?\d[\d,]*", s0)
+    m = re.search(r"-?\d[\d,]*(?:\.\d+)?", s0)
     if not m:
         return "Number nahi mila"
     raw = m.group(0).replace(",", "")
