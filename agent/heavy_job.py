@@ -125,7 +125,7 @@ def explainer_job():
     cmd = ["node", "bin/cli.mjs", target, "--style", style, "--aspect", aspect, "--out", outdir]
     p = run(cmd, timeout=2400, check=False, cwd=root)
     print((p.stdout or "")[-1500:], flush=True)
-    print((p.stderr or "")[-800:], flush=True)
+    print((p.stderr or "")[-3000:], flush=True)
     # only files this run created: the repo ships its own trailer mp4s, never post those as ours
     mp4s = []
     for base, dirs, files in os.walk(WORK):
@@ -136,7 +136,27 @@ def explainer_job():
                 if os.path.getmtime(fp) >= started:
                     mp4s.append((os.path.getsize(fp), fp))
     if not mp4s:
-        raise RuntimeError("render fail (exit %s): %s" % (p.returncode, ((p.stderr or p.stdout or "")[-500:])))
+        # the engine writes <name>.silent.mp4 first and muxes audio on top; salvage the picture
+        silent = []
+        for base, dirs, files in os.walk(WORK):
+            dirs[:] = [d for d in dirs if d not in ("node_modules", "docs", "assets", ".git")]
+            for f in files:
+                if f.lower().endswith(".silent.mp4"):
+                    fp = os.path.join(base, f)
+                    if os.path.getmtime(fp) >= started:
+                        silent.append((os.path.getsize(fp), fp))
+        if not silent:
+            raise RuntimeError("render fail (exit %s): %s" % (p.returncode, ((p.stderr or p.stdout or "")[-700:])))
+        size, path = max(silent)
+        fixed = os.path.join(WORK, "out", "explainer-nosound.mp4")
+        run(["ffmpeg", "-y", "-i", path, "-c", "copy", fixed], timeout=600, check=False)
+        if not os.path.exists(fixed):
+            raise RuntimeError("silent render ko finalize nahi kar paya")
+        print("audio mux fail hua, silent video bhej raha hoon", size, flush=True)
+        post_file(fixed, name="explainer.mp4")
+        post_note("explainer video ready (bina audio: renderer ka audio mux fail hua): "
+                  + str(round(size / 1048576.0, 1)) + " MB, style " + style)
+        return
     size, path = max(mp4s)
     print("video", os.path.basename(path), size, "bytes", flush=True)
     post_file(path, name="explainer.mp4")

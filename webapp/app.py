@@ -26,7 +26,7 @@ OPEN = os.environ.get("OPEN_MODE", "") == "1"
 DAY = {"d": None, "n": 0}
 TASK_CAP = int(os.environ.get("OPEN_TASK_CAP", "100")) if OPEN else int(os.environ.get("TASK_CAP", "100"))
 app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax", SESSION_COOKIE_SECURE=True,
-                  MAX_CONTENT_LENGTH=12_000_000, PERMANENT_SESSION_LIFETIME=90 * 24 * 3600)
+                  MAX_CONTENT_LENGTH=60_000_000, PERMANENT_SESSION_LIFETIME=90 * 24 * 3600)
 LOCK = threading.Lock()
 import base64 as _b64
 from cryptography.fernet import Fernet
