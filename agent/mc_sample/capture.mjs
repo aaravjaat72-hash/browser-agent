@@ -85,7 +85,7 @@ console.log('PLAYER', JSON.stringify(info));
 
 const frames = Math.ceil(total * FPS);
 console.log('capturing', frames, 'frames,', total.toFixed(2), 's');
-const canvas = await page.$('motion-canvas-player canvas');
+const clip = {x: 0, y: 0, width: 720, height: 1280};
 for (let f = 0; f <= frames; f++) {
   await page.evaluate(f => new Promise(done => {
     const p = document.querySelector('motion-canvas-player').player;
@@ -93,7 +93,7 @@ for (let f = 0; f <= frames; f++) {
     p.requestRender();
     requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => done())));
   }), f);
-  await canvas.screenshot({path: path.join(FRAMES, `f${String(f).padStart(6, '0')}.png`)});
+  await page.screenshot({path: path.join(FRAMES, `f${String(f).padStart(6, '0')}.png`), clip});
   if (f % 150 === 0) console.log('frame', f, '/', frames);
 }
 await browser.close();
