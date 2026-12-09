@@ -3,7 +3,7 @@ process with ffmpeg or whisper (CPU small), post results back to the app.
 yt-dlp only for ordinary public sites the user is entitled to download - a domain
 blocklist keeps out paid-course/DRM platforms. Secrets come from env only; the log
 is public: print no secrets and no source URLs beyond the domain."""
-import json, os, re, subprocess, sys, urllib.request
+import json, os, re, subprocess, sys, time, urllib.request
 
 APP = os.environ["APP_URL"].rstrip("/")
 SECRET = os.environ["JOB_SECRET"]
@@ -40,12 +40,22 @@ def post_file(path, mid=None):
     data = open(path, "rb").read()
     if len(data) > 62914560:
         raise ValueError("result too large for chat (%d bytes, cap 60MB)" % len(data))
-    req = urllib.request.Request(APP + "/media/%s/file" % (mid or MID), data=data,
-                                 headers=dict(UA, **{"Authorization": "Bearer " + SECRET,
-                                                     "X-Name": os.path.basename(path)}),
-                                 method="POST")
-    urllib.request.urlopen(req, timeout=300).read()
-    print("posted", os.path.basename(path), len(data), "bytes", flush=True)
+    # the app restarts on deploy: retry so a blip does not throw away a finished job
+    last = None
+    for attempt in range(4):
+        req = urllib.request.Request(APP + "/media/%s/file" % (mid or MID), data=data,
+                                     headers=dict(UA, **{"Authorization": "Bearer " + SECRET,
+                                                         "X-Name": os.path.basename(path)}),
+                                     method="POST")
+        try:
+            urllib.request.urlopen(req, timeout=300).read()
+            print("posted", os.path.basename(path), len(data), "bytes", flush=True)
+            return
+        except Exception as e:
+            last = e
+            print("post attempt %d failed: %s" % (attempt + 1, str(e)[:80]), flush=True)
+            time.sleep(8 + attempt * 12)
+    raise last
 
 
 def fetch_source():

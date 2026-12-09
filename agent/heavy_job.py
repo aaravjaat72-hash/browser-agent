@@ -1,7 +1,7 @@
 """Heavy file jobs for GitHub Actions: OCR, office->PDF, PDF compress, background removal.
 Source is an app upload (fid:) or a public URL. Results are posted back to the app.
 The log is public: print no secrets and no full source URLs."""
-import json, os, re, subprocess, sys, urllib.request
+import json, os, re, subprocess, sys, time, urllib.request
 
 APP = os.environ["APP_URL"].rstrip("/")
 SECRET = os.environ["JOB_SECRET"]
@@ -29,9 +29,18 @@ def post_file(path, mid=None, name=None):
     h = dict(UA)
     h["Authorization"] = "Bearer " + SECRET
     h["X-Name"] = name or os.path.basename(path)
-    req = urllib.request.Request(APP + "/media/%s/file" % (mid or MID), data=data, headers=h, method="POST")
-    urllib.request.urlopen(req, timeout=300).read()
-    print("posted", h["X-Name"], len(data), "bytes", flush=True)
+    last = None
+    for attempt in range(4):
+        req = urllib.request.Request(APP + "/media/%s/file" % (mid or MID), data=data, headers=h, method="POST")
+        try:
+            urllib.request.urlopen(req, timeout=300).read()
+            print("posted", h["X-Name"], len(data), "bytes", flush=True)
+            return
+        except Exception as e:
+            last = e
+            print("post attempt %d failed: %s" % (attempt + 1, str(e)[:80]), flush=True)
+            time.sleep(8 + attempt * 12)
+    raise last
 
 
 def fetch_source():
