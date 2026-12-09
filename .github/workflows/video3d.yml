@@ -57,6 +57,13 @@ jobs:
             rm -f /tmp/frames/*
             env -i HOME=/tmp PATH=/usr/local/bin:/usr/bin:/bin ENGINE=CYCLES SECONDS="$SECONDS" SAMPLES="$SAMPLES" RESX="$RESX" RESY="$RESY" OUT_DIR=/tmp/frames ./blender/blender -b --python /tmp/scene.py
           fi
+          # generated scene can crash at runtime: fall back to the bundled proven scene
+          if [ -z "$(ls -A /tmp/frames 2>/dev/null)" ] && [ -n "$VIDEO_PROMPT" ]; then
+            echo "generated scene produced no frames, retrying with bundled scene"
+            cp agent/blender_scene.py /tmp/scene.py
+            rm -f /tmp/frames/*
+            env -i HOME=/tmp PATH=/usr/local/bin:/usr/bin:/bin ENGINE=CYCLES SECONDS="$SECONDS" SAMPLES="$SAMPLES" RESX="$RESX" RESY="$RESY" OUT_DIR=/tmp/frames ./blender/blender -b --python /tmp/scene.py
+          fi
           ls /tmp/frames | head -2
           ffmpeg -y -framerate 24 -i /tmp/frames/f%04d.png -c:v libx264 -pix_fmt yuv420p -crf 20 /tmp/blender-sample.mp4
           echo "render wall seconds: $(( $(date +%s) - start ))"

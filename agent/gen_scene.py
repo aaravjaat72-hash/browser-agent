@@ -16,7 +16,7 @@ Hard rules:
 - Output: sc.render.filepath = os.path.join(os.environ.get("OUT_DIR","/tmp/frames"), "f"); PNG; os.makedirs(OUT, exist_ok=True).
 - End with bpy.ops.render.render(animation=True).
 - Simple low-poly scene only (a few primitives, 1-2 lights, one camera, world background). Procedural materials only, no downloads, no network, no file reads, no os.system/subprocess.
-- Smooth camera or object animation via keyframes with LINEAR interpolation.
+- Smooth camera or object animation via keyframes with LINEAR interpolation: obj.keyframe_insert("rotation_euler"/"location", frame=n) only. Never use drivers, driver_add, fcurves, or animation_data.
 - Output ONLY the python script, no markdown fences, no explanation."""
 
 def llm(prompt):
