@@ -47,7 +47,7 @@ fs.writeFileSync(path.join(DIST, 'capture.html'), `<!DOCTYPE html>
 <html><head><meta charset="utf-8">
 <style>html,body{margin:0;width:720px;height:1280px;overflow:hidden;background:#0b0e17}motion-canvas-player{width:720px;height:1280px;display:block}</style>
 <script>window.__STORY=${JSON.stringify(storyMeta)};</script>
-<script type="module">import '@motion-canvas/player';</script>
+<script type="module" src="/player-bundle.js"></script>
 </head><body><motion-canvas-player src="${bundle}"></motion-canvas-player></body></html>`);
 
 // tiny static server
