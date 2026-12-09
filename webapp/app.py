@@ -1527,7 +1527,7 @@ def gen_heavy(spec, raw):
         mid = uuid.uuid4().hex[:10]
         add("system", "3D model GitHub runner pe ban raha hai (sculta, ~1-2 min).")
         try:
-            dispatch_heavy(mid, "model3d", "", params={"pipe": script})
+            dispatch_heavy(mid, "model3d", script, params={"pipe": script})
         except Exception as e:
             add("agent", "3D job dispatch nahi hua (" + str(e)[:100] + ").")
         return
