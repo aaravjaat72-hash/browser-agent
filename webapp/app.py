@@ -1471,7 +1471,8 @@ HEAVY_ACTIONS = {"ocr": {"png", "jpg", "jpeg", "webp", "gif", "bmp", "pdf"},
                   "pdfsplit": {"pdf"},
                   "imageresize": {"png", "jpg", "jpeg", "webp", "bmp"},
                   "bgremove": {"png", "jpg", "jpeg", "webp"},
-                  "sfx": {"wav"}}
+                  "sfx": {"wav"},
+                  "explainervideo": {"mp4"}}
 
 
 def dispatch_heavy(mid, action, src, params):
@@ -1498,7 +1499,9 @@ def gen_heavy(spec, raw):
     action = (parts[0] if parts else "").lower()
     action = {"text": "ocr", "scan": "ocr", "ocr": "ocr", "pdf": "office2pdf", "compress": "pdfcompress",
               "split": "pdfsplit", "pages": "pdfsplit", "resize": "imageresize", "image": "imageresize",
-              "bg": "bgremove", "background": "bgremove"}.get(action, action)
+              "bg": "bgremove", "background": "bgremove", "explainer": "explainervideo",
+              "launch": "explainervideo", "launchvideo": "explainervideo",
+              "video3d": "explainervideo"}.get(action, action)
     if action not in HEAVY_ACTIONS:
         add("agent", "Ye file action samajh nahi aaya. Options: ocr, office2pdf, pdfcompress, bgremove, sfx.")
         return
@@ -1509,6 +1512,23 @@ def gen_heavy(spec, raw):
             if "=" in kv:
                 k, v = kv.split("=", 1)
                 params[k.strip().lower()] = v.strip()
+    if action == "explainervideo":
+        target = (parts[1] if len(parts) > 1 else "").strip() or "."
+        params = {}
+        if len(parts) > 2:
+            for kv in parts[2].split(","):
+                if "=" in kv:
+                    k, v = kv.split("=", 1)
+                    params[k.strip().lower()] = v.strip()
+        params["target"] = target
+        mid = uuid.uuid4().hex[:10]
+        add("system", "Explainer/launch video GitHub runner pe ban raha hai (" + params.get("style", "skyline") +
+            ", ~8-12 min). Ready hote hi chat me aa jayega.")
+        try:
+            dispatch_heavy(mid, "explainervideo", target, params)
+        except Exception as e:
+            add("agent", "Video job dispatch nahi hua (" + str(e)[:100] + ").")
+        return
     if action == "sfx":
         brief = " | ".join([x for x in parts[1:] if x]).strip()[:300]
         if not brief:
@@ -1529,7 +1549,7 @@ def gen_heavy(spec, raw):
         src = "fid:" + fid
     mid = uuid.uuid4().hex[:10]
     eta = {"ocr": "~1-3 min", "office2pdf": "~1-2 min", "pdfcompress": "~1-2 min", "pdfsplit": "~1 min",
-           "imageresize": "~1 min", "bgremove": "~2-4 min", "sfx": "~2-3 min"}.get(action, "~2 min")
+           "imageresize": "~1 min", "bgremove": "~2-4 min", "sfx": "~2-3 min", "explainervideo": "~8-12 min"}.get(action, "~2 min")
     add("system", "File job GitHub runner pe chal raha hai (" + action + ", " + eta + "). Ready hote hi chat me aa jayega.")
     try:
         dispatch_heavy(mid, action, src, params)
@@ -1845,7 +1865,7 @@ SYSTEM = ("You are the built-in assistant of Max's private browser-agent web app
           "If Max asks for a 3D video, 3D clip, 3D animation or realistic 3D render (words like 3D, three.js, blender), put the 3D scene description on ONE line starting with \"VIDEO3D: \" (detailed English prompt). It renders on the runner and appears in the chat when ready. "
           "If Max asks to download a public video, or to trim, convert, compress, transcribe, add subtitles to, or cut shorts from a video or audio he sent or linked, put the job on ONE line starting with \"MEDIA: \" in the form: MEDIA: <action> | <source> | <params>. action is one of: download, trim, convert, compress, transcribe, subtitles, shorts. source is the file URL, or the word latest for the newest video/audio Max uploaded, or fid:xxxx if he names one. params is comma key=value, only when needed (trim: start=10,end=25; convert: format=mp3 or gif or mp4; compress: crf=30; shorts: count=3,length=45). Downloads only from ordinary public sites; never paid-course or DRM platforms. "
           "If Max asks for an art-style video or animation (madhubani, warli, anime, ink wash, paper cut, stained glass, ukiyo-e, shadow puppet, blueprint or mughal miniature style), put the style and subject on ONE line starting with \"ARTV: \" (for example: ARTV: madhubani elephant walking through a jungle). The artwork is painted by the image model in that style and animated automatically. "
-          "If Max sends a photo/scan/PDF and asks to read or extract its text (OCR), or asks to convert a Word/PowerPoint/Excel file to PDF, shrink a PDF, or remove a photo's background, put the job on ONE line starting with \"HEAVY: \" in the form: HEAVY: <action> | <source> | <params>. action is one of: ocr, office2pdf, pdfcompress, pdfsplit (pages=1-3), imageresize (width=800 or height=800, format=webp), bgremove, sfx. For sfx the source field is the sound described in plain words instead of a file (HEAVY: sfx | rain on a window | ). source is the word latest for the newest matching file Max uploaded, or fid:xxxx if he names one, or a public file URL. params only when needed (ocr: lang=eng+hin). Never say you cannot read a scanned file or convert a document - use this line. "
+          "If Max sends a photo/scan/PDF and asks to read or extract its text (OCR), or asks to convert a Word/PowerPoint/Excel file to PDF, shrink a PDF, or remove a photo's background, put the job on ONE line starting with \"HEAVY: \" in the form: HEAVY: <action> | <source> | <params>. action is one of: ocr, office2pdf, pdfcompress, pdfsplit (pages=1-3), imageresize (width=800 or height=800, format=webp), bgremove, sfx, explainervideo. explainervideo turns a public GitHub repo (owner/repo) or the current project into a 1080p Three.js launch/explainer video, free and code-rendered, so it needs no image or video API: HEAVY: explainervideo | owner/repo | style=skyline,aspect=16:9 (styles: macbook, skyline, cli). For sfx the source field is the sound described in plain words instead of a file (HEAVY: sfx | rain on a window | ). source is the word latest for the newest matching file Max uploaded, or fid:xxxx if he names one, or a public file URL. params only when needed (ocr: lang=eng+hin). Never say you cannot read a scanned file or convert a document - use this line. "
           "If Max asks to inspect a page the way DevTools does - the DOM or page structure, one element's details, a screenshot of just one element, console errors, network requests, a performance or Lighthouse-style check, an accessibility check, or a read-only JavaScript value from a page - put it on ONE line starting with \"DEVTOOLS: \" in the form: DEVTOOLS: <action> | <url> | <selector ya js>. Actions: dom, element, screenshot, console, network, eval, perf, a11y. eval is read-only only: no page changes, no network calls, no cookies or storage. These run in the browser agent, so say the check is running rather than guessing the result. "
           "If Max asks for a QR code (qr banao, qr code), put the exact content (link or text) on ONE line starting with \"QRCODE: \". The QR image is shown in the chat automatically. "
           "Engine words in Max's message ('obscura', 'firefox', 'webkit', 'safari', 'chromium', 'chrome') only choose which browser engine runs the task: it is still a normal "
