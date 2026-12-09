@@ -85,15 +85,23 @@ console.log('PLAYER', JSON.stringify(info));
 
 const frames = Math.ceil(total * FPS);
 console.log('capturing', frames, 'frames,', total.toFixed(2), 's');
-const clip = {x: 0, y: 0, width: 720, height: 1280};
+// pull pixels straight from the player's canvas (shadow DOM) so the paused-overlay
+// UI (play button, dim, progress bar) never reaches the frames
 for (let f = 0; f <= frames; f++) {
-  await page.evaluate(f => new Promise(done => {
-    const p = document.querySelector('motion-canvas-player').player;
+  const dataUrl = await page.evaluate(f => new Promise((done, rej) => {
+    const el = document.querySelector('motion-canvas-player');
+    const p = el.player;
     p.requestSeek(f);
     p.requestRender();
-    requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => done())));
+    requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => {
+      try {
+        const c = (el.shadowRoot && el.shadowRoot.querySelector('canvas')) || el.querySelector('canvas');
+        done(c ? c.toDataURL('image/png') : null);
+      } catch (e) { done(null); }
+    })));
   }), f);
-  await page.screenshot({path: path.join(FRAMES, `f${String(f).padStart(6, '0')}.png`), clip});
+  if (!dataUrl) throw new Error('no capturable canvas in player at frame ' + f);
+  fs.writeFileSync(path.join(FRAMES, `f${String(f).padStart(6, '0')}.png`), Buffer.from(dataUrl.split(',')[1], 'base64'));
   if (f % 150 === 0) console.log('frame', f, '/', frames);
 }
 await browser.close();
