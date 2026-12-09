@@ -26,7 +26,6 @@ jobs:
         if: inputs.path == 'blender'
         env:
           SECONDS: ${{ inputs.seconds }}
-        env:
           SAMPLES: "8"
           RESX: "960"
           RESY: "540"
