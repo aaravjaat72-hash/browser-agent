@@ -83,6 +83,12 @@ const info = await page.evaluate(() => {
 });
 console.log('PLAYER', JSON.stringify(info));
 
+// prefetch every segment image so seeks never wait on network
+await page.evaluate(async urls => {
+  await Promise.all(urls.map(u => fetch(u).then(r => r.blob())));
+}, segs.map(s2 => s2.img));
+console.log('images prefetched');
+
 const frames = Math.ceil(total * FPS);
 console.log('capturing', frames, 'frames,', total.toFixed(2), 's');
 // pull pixels straight from the player's canvas (shadow DOM) so the paused-overlay
@@ -93,12 +99,15 @@ for (let f = 0; f <= frames; f++) {
     const p = el.player;
     p.requestSeek(f);
     p.requestRender();
-    requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => {
-      try {
-        const c = (el.shadowRoot && el.shadowRoot.querySelector('canvas')) || el.querySelector('canvas');
-        done(c ? c.toDataURL('image/png') : null);
-      } catch (e) { done(null); }
-    })));
+    setTimeout(() => {
+      p.requestRender();
+      requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(() => {
+        try {
+          const c = (el.shadowRoot && el.shadowRoot.querySelector('canvas')) || el.querySelector('canvas');
+          done(c ? c.toDataURL('image/png') : null);
+        } catch (e) { done(null); }
+      })));
+    }, 250);
   }), f);
   if (!dataUrl) throw new Error('no capturable canvas in player at frame ' + f);
   fs.writeFileSync(path.join(FRAMES, `f${String(f).padStart(6, '0')}.png`), Buffer.from(dataUrl.split(',')[1], 'base64'));
