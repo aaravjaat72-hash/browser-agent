@@ -17,6 +17,7 @@ Hard rules:
 - End with bpy.ops.render.render(animation=True).
 - Simple low-poly scene only (a few primitives, 1-2 lights, one camera, world background). Procedural materials only, no downloads, no network, no file reads, no os.system/subprocess.
 - Smooth camera or object animation via keyframes with LINEAR interpolation: obj.keyframe_insert("rotation_euler"/"location", frame=n) only. Never use drivers, driver_add, fcurves, or animation_data.
+- The script MUST read SECONDS from the environment and set frame_end = SECONDS*24 exactly (5 seconds = 120 frames). Never hardcode longer ranges.
 - Output ONLY the python script, no markdown fences, no explanation."""
 
 def llm(prompt):

@@ -51,20 +51,22 @@ jobs:
           # generated scenes run with no secrets in their environment (env -i)
           ok=0
           if command -v xvfb-run >/dev/null; then
-            timeout 900 xvfb-run -a env -i HOME=/tmp PATH=/usr/local/bin:/usr/bin:/bin ENGINE=BLENDER_EEVEE_NEXT SECONDS="$SECONDS" SAMPLES="$SAMPLES" RESX="$RESX" RESY="$RESY" OUT_DIR=/tmp/frames ./blender/blender -b --python /tmp/scene.py && ok=1 || echo "eevee failed, falling back to cycles"
+            timeout 600 xvfb-run -a env -i HOME=/tmp PATH=/usr/local/bin:/usr/bin:/bin ENGINE=BLENDER_EEVEE_NEXT SECONDS="$SECONDS" SAMPLES="$SAMPLES" RESX="$RESX" RESY="$RESY" OUT_DIR=/tmp/frames ./blender/blender -b --python /tmp/scene.py && ok=1 || echo "eevee failed/timed out"
           fi
-          if [ "$ok" = 0 ]; then
-            rm -f /tmp/frames/*
-            env -i HOME=/tmp PATH=/usr/local/bin:/usr/bin:/bin ENGINE=CYCLES SECONDS="$SECONDS" SAMPLES="$SAMPLES" RESX="$RESX" RESY="$RESY" OUT_DIR=/tmp/frames ./blender/blender -b --python /tmp/scene.py
+          if [ "$ok" = 0 ] && [ -z "$(ls -A /tmp/frames 2>/dev/null)" ]; then
+            timeout 900 env -i HOME=/tmp PATH=/usr/local/bin:/usr/bin:/bin ENGINE=CYCLES SECONDS="$SECONDS" SAMPLES="$SAMPLES" RESX="$RESX" RESY="$RESY" OUT_DIR=/tmp/frames ./blender/blender -b --python /tmp/scene.py || echo "cycles failed/timed out"
           fi
           # generated scene can crash at runtime: fall back to the bundled proven scene
           if [ -z "$(ls -A /tmp/frames 2>/dev/null)" ] && [ -n "$VIDEO_PROMPT" ]; then
             echo "generated scene produced no frames, retrying with bundled scene"
             cp agent/blender_scene.py /tmp/scene.py
             rm -f /tmp/frames/*
-            env -i HOME=/tmp PATH=/usr/local/bin:/usr/bin:/bin ENGINE=CYCLES SECONDS="$SECONDS" SAMPLES="$SAMPLES" RESX="$RESX" RESY="$RESY" OUT_DIR=/tmp/frames ./blender/blender -b --python /tmp/scene.py
+            timeout 900 env -i HOME=/tmp PATH=/usr/local/bin:/usr/bin:/bin ENGINE=CYCLES SECONDS="$SECONDS" SAMPLES="$SAMPLES" RESX="$RESX" RESY="$RESY" OUT_DIR=/tmp/frames ./blender/blender -b --python /tmp/scene.py
           fi
           ls /tmp/frames | head -2
+          NFRAMES=$(ls /tmp/frames | wc -l)
+          echo "frames produced: $NFRAMES"
+          if [ "$NFRAMES" -lt 24 ]; then echo "too few frames, failing"; exit 1; fi
           ffmpeg -y -framerate 24 -i /tmp/frames/f%04d.png -c:v libx264 -pix_fmt yuv420p -crf 20 /tmp/blender-sample.mp4
           echo "render wall seconds: $(( $(date +%s) - start ))"
       - uses: actions/setup-node@v4
