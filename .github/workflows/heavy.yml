@@ -2,7 +2,7 @@ name: heavy
 on:
   workflow_dispatch:
     inputs:
-      action: { description: "ocr|office2pdf|pdfcompress|bgremove|sfx|explainervideo", required: true }
+      action: { description: "ocr|office2pdf|pdfcompress|bgremove|sfx|explainervideo|videobreakdown", required: true }
       mid: { description: "job id", required: true }
       src: { description: "fid:xxx or public URL", required: true }
       params: { description: "JSON params", required: false, default: "{}" }
@@ -56,6 +56,13 @@ jobs:
               sudo apt-get install -y -qq libsndfile1 >/dev/null
               pip install -q numpy pillow scipy soundfile
               python -c "import numpy, PIL, scipy, soundfile; print('py media deps ok', numpy.__version__, PIL.__version__)"
+              ;;
+            videobreakdown)
+              sudo apt-get install -y -qq ffmpeg >/dev/null
+              ffmpeg -version | head -1
+              pip install -q "rea-video @ git+https://github.com/JuneYaooo/rea-video"
+              pip install -q videomd
+              rea-video --version 2>/dev/null || rea-video prefs lang en
               ;;
             sfx)
               pip install -q "earshot @ git+https://github.com/Leonxlnx/earshot"

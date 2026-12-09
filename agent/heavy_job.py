@@ -164,6 +164,30 @@ def explainer_job():
     post_note("explainer video ready: " + os.path.basename(path) + " (" + str(round(size / 1048576.0, 1)) + " MB, style " + style + ", " + aspect + ")")
 
 
+def videobreakdown_job():
+    """rea-video: shot-by-shot breakdown of a reference video into VIDEO.md (tools only, no model, no key)."""
+    src, name = fetch_source()
+    out = os.path.join(WORK, "breakdown")
+    os.makedirs(out, exist_ok=True)
+    run(["rea-video", "prefs", "lang", "en"], timeout=120, check=False)
+    cmd = ["rea-video", "decompose", src, "-o", out, "--lang", "en", "--no-vlm", "--no-stems", "--no-asr"]
+    if str(PARAMS.get("ocr") or "") not in ("1", "true", "yes"):
+        cmd.append("--no-ocr")
+    p = run(cmd, timeout=3000, check=False)
+    print((p.stdout or "")[-1500:], flush=True)
+    print((p.stderr or "")[-1500:], flush=True)
+    md = None
+    for base, dirs, files in os.walk(out):
+        for f in files:
+            if f == "VIDEO.md":
+                md = os.path.join(base, f)
+    if not md:
+        raise RuntimeError("VIDEO.md nahi bana (exit %s): %s" % (p.returncode, ((p.stderr or p.stdout or "")[-500:])))
+    post_file(md, name="VIDEO.md")
+    print("breakdown ready", os.path.getsize(md), "bytes", flush=True)
+    post_note("VIDEO.md ready: shots, pacing, production-method calls and a remake plan. Learning structure only, not reusing the footage.")
+
+
 def post_note(text):
     h = dict(UA)
     h["Authorization"] = "Bearer " + SECRET
@@ -182,6 +206,9 @@ def main():
         return
     if ACTION == "explainervideo":
         explainer_job()
+        return
+    if ACTION == "videobreakdown":
+        videobreakdown_job()
         return
     src, name = fetch_source()
     stem = os.path.splitext(os.path.basename(src))[0]
