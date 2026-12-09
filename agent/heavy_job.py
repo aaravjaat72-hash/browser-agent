@@ -13,9 +13,9 @@ UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.3
 WORK = "/tmp/heavy"
 
 
-def run(cmd, timeout=1800, check=True):
+def run(cmd, timeout=1800, check=True, cwd=None):
     print("+", cmd[0], os.path.basename(str(cmd[-1])), flush=True)
-    p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=cwd)
     if check and p.returncode != 0:
         msg = ((p.stderr or "")[-600:] + " | out: " + (p.stdout or "")[-300:]).strip()
         raise RuntimeError(cmd[0] + " failed: " + msg)
@@ -104,6 +104,41 @@ def sfx_job():
         post_note(p.stdout.strip()[:600])
 
 
+EV_REPO = "https://github.com/kaomei/explainer-video"
+
+
+def explainer_job():
+    """Render a code-driven 1080p explainer/launch video with kaomei/explainer-video (MIT, Three.js)."""
+    target = (PARAMS.get("target") or SRC or "").strip()[:200] or "."
+    style = (PARAMS.get("style") or "skyline").strip()[:40]
+    aspect = (PARAMS.get("aspect") or "16:9").strip()
+    aspect = aspect if aspect in ("16:9", "9:16", "both") else "16:9"
+    root = os.path.join(WORK, "explainer")
+    os.makedirs(WORK, exist_ok=True)
+    if not os.path.isdir(os.path.join(root, ".git")):
+        run(["git", "clone", "--depth", "1", EV_REPO, root], timeout=600)
+    run(["npm", "install", "--no-audit", "--no-fund"], timeout=1800, cwd=root)
+    run(["npx", "playwright", "install", "--with-deps", "chromium"], timeout=1200, cwd=root)
+    outdir = os.path.join(WORK, "out")
+    os.makedirs(outdir, exist_ok=True)
+    cmd = ["node", "bin/cli.mjs", target, "--style", style, "--aspect", aspect, "--out", outdir]
+    p = run(cmd, timeout=2400, check=False, cwd=root)
+    print((p.stdout or "")[-1500:], flush=True)
+    print((p.stderr or "")[-800:], flush=True)
+    mp4s = []
+    for base, _, files in os.walk(WORK):
+        for f in files:
+            if f.lower().endswith(".mp4"):
+                fp = os.path.join(base, f)
+                mp4s.append((os.path.getsize(fp), fp))
+    if not mp4s:
+        raise RuntimeError("koi mp4 nahi bana: " + ((p.stderr or p.stdout or "")[-400:]))
+    size, path = max(mp4s)
+    print("video", os.path.basename(path), size, "bytes", flush=True)
+    post_file(path, name="explainer.mp4")
+    post_note("explainer video ready: " + os.path.basename(path) + " (" + str(round(size / 1048576.0, 1)) + " MB, style " + style + ", " + aspect + ")")
+
+
 def post_note(text):
     h = dict(UA)
     h["Authorization"] = "Bearer " + SECRET
@@ -119,6 +154,9 @@ def post_note(text):
 def main():
     if ACTION == "sfx":
         sfx_job()
+        return
+    if ACTION == "explainervideo":
+        explainer_job()
         return
     src, name = fetch_source()
     stem = os.path.splitext(os.path.basename(src))[0]
