@@ -48,8 +48,11 @@ jobs:
         env:
           SECONDS: ${{ inputs.seconds }}
         run: |
+          set -e
           start=$(date +%s)
           node --version
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null
+          ffprobe -version | head -1
           mkdir -p /tmp/hf/assets
           cp agent/hf_sample/index.html /tmp/hf/index.html
           curl -sL -o /tmp/hf/assets/gsap.min.js https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/gsap.min.js
@@ -58,6 +61,7 @@ jobs:
           npx --yes hyperframes render --json 2>&1 | tail -20
           ls -la /tmp/hf
           find /tmp/hf -name "*.mp4" -exec cp {} /tmp/hyperframes-sample.mp4 \;
+          test -f /tmp/hyperframes-sample.mp4
           echo "render wall seconds: $(( $(date +%s) - start ))"
       - name: Upload sample
         uses: actions/upload-artifact@v4
