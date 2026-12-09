@@ -2027,8 +2027,8 @@ def handle(text, owner=False):
     task = image = video = story = video3d = qrcode = media = artv = heavy = devtools = None
     for line in reply.splitlines():
         u = line.strip().upper()
-        if u.startswith("DEVTOOLS:"):
-            devtools = line.split(":", 1)[1].strip(); break
+        if "DEVTOOLS:" in u:
+            devtools = re.split(r"(?i)DEVTOOLS:", line, maxsplit=1)[1].strip(); break
         if u.startswith("HEAVY:"):
             heavy = line.split(":", 1)[1].strip(); break
         if u.startswith("ARTV:"):
@@ -2135,7 +2135,6 @@ def handle(text, owner=False):
         except Exception: pass
     if task.upper().startswith("DEVTOOLS"):
         engine = "chromium"   # devtools.py is chromium-only by design
-    print("DBG-ENGINE", repr(task[:40]), engine, flush=True)
     job = uuid.uuid4().hex[:12]
     with LOCK:
         JOBS[job] = {"task": task, "engine": engine, "status": "starting", "ask": None,
