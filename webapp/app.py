@@ -75,7 +75,13 @@ def pick_skills(text, skills, k=3, max_chars=4500):
     for sk in skills:
         body = (sk["name"] + " " + sk["instructions"]).lower()
         name = sk["name"].lower()
-        score = sum(1 for t in toks if t in body) + 3 * sum(1 for t in toks if t in name)
+        score = 0
+        for t in toks:
+            stem = t[:5] if len(t) >= 6 else t          # "convert" also matches "converting"/"conversion"
+            hits = min(3, body.count(stem))
+            score += hits
+            if stem in name:
+                score += 3
         if name in ALWAYS_SKILLS:
             score += 10
         scored.append((score, sk))
