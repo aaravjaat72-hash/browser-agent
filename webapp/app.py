@@ -2133,6 +2133,8 @@ def handle(text, owner=False):
         engine = ENGINES[rot % 2]
         try: set_meta("engine_rot", str(rot + 1))
         except Exception: pass
+    if task.upper().startswith("DEVTOOLS"):
+        engine = "chromium"   # devtools.py is chromium-only by design
     job = uuid.uuid4().hex[:12]
     with LOCK:
         JOBS[job] = {"task": task, "engine": engine, "status": "starting", "ask": None,

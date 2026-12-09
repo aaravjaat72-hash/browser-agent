@@ -49,6 +49,7 @@ EVAL_DENY = ("fetch(", "xmlhttprequest", "websocket", "sendbeacon", "postmessage
 
 
 def post(kind, text="", image=None):
+    print("POST", kind, (text or "")[:600].replace("\n", " | "), flush=True)
     d = {"kind": kind, "text": text[:MAX_TEXT]}
     if image:
         d["image"] = base64.b64encode(image).decode()
