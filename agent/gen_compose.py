@@ -105,8 +105,9 @@ def main():
         out = re.sub(r"^```[a-z]*\n?|```$", "", out, flags=re.M).strip()
     except Exception as e:
         print("llm failed:", str(e)[:150])
+    cleaned = re.sub(r'xmlns(:\w+)?="[^"]*"', "", out)  # svg namespaces are identifiers, not fetches
     ok = ("__timelines" in out and "data-duration" in out and "<html" in out.lower()
-          and "http" not in re.sub(r"assets/", "", out))
+          and "http" not in re.sub(r"assets/", "", cleaned))
     if not ok:
         print("fallback: using bundled sample composition")
         src = os.path.join(os.path.dirname(__file__), "hf_sample", "index.html")
