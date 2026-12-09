@@ -34,7 +34,10 @@ jobs:
               tesseract --list-langs | head -8
               ;;
             office2pdf)
-              sudo apt-get install -y -qq libreoffice-writer libreoffice-impress libreoffice-calc >/dev/null
+              # -nogui variants + no recommends keeps this ~4x faster than the full LibreOffice install
+              sudo apt-get install -y -qq --no-install-recommends libreoffice-writer-nogui libreoffice-impress-nogui libreoffice-calc-nogui >/dev/null 2>&1 \
+                || sudo apt-get install -y -qq libreoffice-writer libreoffice-impress libreoffice-calc >/dev/null
+              export HOME=/tmp
               libreoffice --version
               ;;
             pdfcompress)
