@@ -1808,6 +1808,7 @@ SYSTEM = ("You are the built-in assistant of Max's private browser-agent web app
           "If Max asks to download a public video, or to trim, convert, compress, transcribe, add subtitles to, or cut shorts from a video or audio he sent or linked, put the job on ONE line starting with \"MEDIA: \" in the form: MEDIA: <action> | <source> | <params>. action is one of: download, trim, convert, compress, transcribe, subtitles, shorts. source is the file URL, or the word latest for the newest video/audio Max uploaded, or fid:xxxx if he names one. params is comma key=value, only when needed (trim: start=10,end=25; convert: format=mp3 or gif or mp4; compress: crf=30; shorts: count=3,length=45). Downloads only from ordinary public sites; never paid-course or DRM platforms. "
           "If Max asks for an art-style video or animation (madhubani, warli, anime, ink wash, paper cut, stained glass, ukiyo-e, shadow puppet, blueprint or mughal miniature style), put the style and subject on ONE line starting with \"ARTV: \" (for example: ARTV: madhubani elephant walking through a jungle). The artwork is painted by the image model in that style and animated automatically. "
           "If Max sends a photo/scan/PDF and asks to read or extract its text (OCR), or asks to convert a Word/PowerPoint/Excel file to PDF, shrink a PDF, or remove a photo's background, put the job on ONE line starting with \"HEAVY: \" in the form: HEAVY: <action> | <source> | <params>. action is one of: ocr, office2pdf, pdfcompress, pdfsplit (pages=1-3), imageresize (width=800 or height=800, format=webp), bgremove. source is the word latest for the newest matching file Max uploaded, or fid:xxxx if he names one, or a public file URL. params only when needed (ocr: lang=eng+hin). Never say you cannot read a scanned file or convert a document - use this line. "
+          "If Max asks to inspect a page the way DevTools does - the DOM or page structure, one element's details, a screenshot of just one element, console errors, network requests, a performance or Lighthouse-style check, an accessibility check, or a read-only JavaScript value from a page - put it on ONE line starting with \"DEVTOOLS: \" in the form: DEVTOOLS: <action> | <url> | <selector ya js>. Actions: dom, element, screenshot, console, network, eval, perf, a11y. eval is read-only only: no page changes, no network calls, no cookies or storage. These run in the browser agent, so say the check is running rather than guessing the result. "
           "If Max asks for a QR code (qr banao, qr code), put the exact content (link or text) on ONE line starting with \"QRCODE: \". The QR image is shown in the chat automatically. "
           "Engine words in Max's message ('obscura', 'firefox', 'webkit', 'safari', 'chromium', 'chrome') only choose which browser engine runs the task: it is still a normal "
           "browser task, so emit the TASK line exactly as usual and do not mention engines to Max. "
@@ -2023,9 +2024,11 @@ def handle(text, owner=False):
         # tool follow-up answers are final text - never re-scan them for intent lines
         add("agent", reply.strip())
         return
-    task = image = video = story = video3d = qrcode = media = artv = heavy = None
+    task = image = video = story = video3d = qrcode = media = artv = heavy = devtools = None
     for line in reply.splitlines():
         u = line.strip().upper()
+        if u.startswith("DEVTOOLS:"):
+            devtools = line.split(":", 1)[1].strip(); break
         if u.startswith("HEAVY:"):
             heavy = line.split(":", 1)[1].strip(); break
         if u.startswith("ARTV:"):
@@ -2052,8 +2055,8 @@ def handle(text, owner=False):
                 task = ln.split(":", 1)[1].strip()
                 pre = "\n".join(lines[:i]).strip() or None
                 break
-    if (task or image or video or story or video3d or media or artv or heavy) and pre is None and ("TASK:" in reply.upper() or "IMAGE:" in reply.upper() or "VIDEO:" in reply.upper() or "STORY:" in reply.upper() or "VIDEO3D:" in reply.upper() or "MEDIA:" in reply.upper() or "ARTV:" in reply.upper() or "HEAVY:" in reply.upper()):
-        marker = "TASK:" if task else ("IMAGE:" if image else ("VIDEO3D:" if video3d else ("HEAVY:" if heavy else ("ARTV:" if artv else ("MEDIA:" if media else ("VIDEO:" if video else "STORY:"))))))
+    if (task or image or video or story or video3d or media or artv or heavy or devtools) and pre is None and ("TASK:" in reply.upper() or "IMAGE:" in reply.upper() or "VIDEO:" in reply.upper() or "STORY:" in reply.upper() or "VIDEO3D:" in reply.upper() or "MEDIA:" in reply.upper() or "ARTV:" in reply.upper() or "HEAVY:" in reply.upper() or "DEVTOOLS:" in reply.upper()):
+        marker = "TASK:" if task else ("IMAGE:" if image else ("VIDEO3D:" if video3d else ("DEVTOOLS:" if devtools else ("HEAVY:" if heavy else ("ARTV:" if artv else ("MEDIA:" if media else ("VIDEO:" if video else "STORY:")))))))
         pre = reply[:reply.upper().rfind(marker)].strip() or None
     if heavy:
         if pre: add("agent", pre)
@@ -2096,6 +2099,10 @@ def handle(text, owner=False):
         except Exception as e:
             add("agent", "Image nahi ban payi (" + str(e)[:100] + "). Thodi der me phir try karo.")
         return
+    if devtools:
+        if pre: add("agent", pre)
+        task = "DEVTOOLS " + devtools
+        pre = None
     if not task:
         add("agent", reply.strip()); return
     if pre: add("agent", pre)

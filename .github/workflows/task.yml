@@ -43,4 +43,8 @@ jobs:
           JOB_ID: ${{ inputs.job_id }}
           TASK: ${{ inputs.task }}
           HISTORY: ${{ inputs.history }}
-        run: python agent/${{ inputs.engine == 'browseruse' && 'run_bu.py' || 'run.py' }}
+        run: |
+          case "$TASK" in
+            DEVTOOLS*) python agent/devtools.py ;;
+            *) python agent/${{ inputs.engine == 'browseruse' && 'run_bu.py' || 'run.py' }} ;;
+          esac
