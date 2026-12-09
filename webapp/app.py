@@ -605,8 +605,8 @@ STATE = {"messages": [], "job": None, "shot": None, "shot_n": 0, "shot_id": 0, "
 JOBS = {}
 JOB_CAP = int(os.environ.get("JOB_CAP", "3"))
 ENGINES = ("chromium", "obscura")
-ENGINE_NAMES = ("chromium", "firefox", "webkit", "obscura")
-ENGINE_ALIASES = {"chromium": ("chrome",), "webkit": ("safari",)}
+ENGINE_NAMES = ("chromium", "firefox", "webkit", "obscura", "browseruse")
+ENGINE_ALIASES = {"chromium": ("chrome",), "webkit": ("safari",), "browseruse": ("browser-use", "browser use")}
 
 
 def active_j():
