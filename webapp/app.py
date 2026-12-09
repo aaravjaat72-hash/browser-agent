@@ -64,6 +64,11 @@ def load_skills(enabled_only=False):
 SKILL_STOP = set(("the a an and or of to in for on with is are be it this that your you my me i ka ki ke hai ho "
                      "hain karo karna banao bana do de dena please mujhe mera meri ek aur ya nahi kya kaise kar").split())
 ALWAYS_SKILLS = ("humanizer",)
+# a few everyday words that name a domain rather than appear in the skill text
+SKILL_SYN = {"photo": "image", "pic": "image", "webp": "image", "jpg": "image", "png": "image", "thumbnail": "image",
+             "usd": "currency", "inr": "currency", "dollar": "currency", "rupee": "currency", "rupaye": "currency",
+             "word": "docx", "excel": "spreadsheet", "sheet": "spreadsheet", "ppt": "presentation", "slides": "presentation",
+             "icon": "svg", "logo": "svg", "table": "table", "map": "geocoder", "address": "geocoder", "zip": "archive"}
 
 
 def pick_skills(text, skills, k=3, max_chars=4500):
@@ -78,10 +83,13 @@ def pick_skills(text, skills, k=3, max_chars=4500):
         score = 0
         for t in toks:
             stem = t[:5] if len(t) >= 6 else t          # "convert" also matches "converting"/"conversion"
-            hits = min(3, body.count(stem))
-            score += hits
+            score += min(3, body.count(stem))
             if stem in name:
                 score += 3
+        for t in toks:
+            dom = SKILL_SYN.get(t)
+            if dom and dom in name:
+                score += 4
         if name in ALWAYS_SKILLS:
             score += 10
         scored.append((score, sk))
