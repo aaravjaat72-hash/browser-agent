@@ -2601,8 +2601,10 @@ def media_file_up(mid):
     low = name.lower()
     if low.endswith(".mp4"):
         add("agent", "Video ready! \U0001f3ac", vid=store_vid(data))
-    elif low.endswith((".gif", ".png", ".jpg", ".webp")):
-        add("agent", "GIF ready!", shot=store_shot(data))
+    elif low.endswith(".gif"):
+        add("agent", "GIF ready!", shot=store_shot(data), dl="/mediafile/" + mid + "-" + name)
+    elif low.endswith((".png", ".jpg", ".jpeg", ".webp")):
+        add("agent", "Image ready!", shot=store_shot(data), dl="/mediafile/" + mid + "-" + name)
     elif low.endswith((".txt", ".srt")):
         try:
             txt = data.decode("utf-8", "ignore")
