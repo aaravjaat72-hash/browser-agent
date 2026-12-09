@@ -2122,7 +2122,9 @@ def handle(text, owner=False):
         if DAY["d"] != today: DAY.update(d=today, n=0)
         if DAY["n"] >= TASK_CAP:
             add("agent", "Aaj ka limit ho gaya (" + str(TASK_CAP) + " tasks/day). Kal phir try karo."); return
-    hist = "\n".join(f"{m['role']}: {m['text']}" for m in STATE["messages"] if m["role"] in ("user", "agent"))
+    hist = "\n".join(f"{m['role']}: {m['text']}" for m in STATE["messages"]
+                     if m["role"] in ("user", "agent")
+                     and not (m.get("text") or "").startswith(("On it", "DevTools:", "Tool:", "Starting the browser")))
     tl = text.lower()
     engine = None
     for name in ENGINE_NAMES:
