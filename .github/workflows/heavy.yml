@@ -2,7 +2,7 @@ name: heavy
 on:
   workflow_dispatch:
     inputs:
-      action: { description: "ocr|office2pdf|pdfcompress|bgremove|sfx|explainervideo|videobreakdown", required: true }
+      action: { description: "ocr|office2pdf|pdfcompress|bgremove|sfx|explainervideo|videobreakdown|filmassemble", required: true }
       mid: { description: "job id", required: true }
       src: { description: "fid:xxx or public URL", required: true }
       params: { description: "JSON params", required: false, default: "{}" }
@@ -56,6 +56,10 @@ jobs:
               sudo apt-get install -y -qq libsndfile1 >/dev/null
               pip install -q numpy pillow scipy soundfile
               python -c "import numpy, PIL, scipy, soundfile; print('py media deps ok', numpy.__version__, PIL.__version__)"
+              ;;
+            filmassemble)
+              sudo apt-get install -y -qq ffmpeg >/dev/null
+              ffmpeg -version | head -1
               ;;
             videobreakdown)
               sudo apt-get install -y -qq ffmpeg >/dev/null

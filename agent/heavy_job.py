@@ -188,6 +188,51 @@ def videobreakdown_job():
     post_note("VIDEO.md ready: shots, pacing, production-method calls and a remake plan. Learning structure only, not reusing the footage.")
 
 
+def filmassemble_job():
+    """Join approved clips into a film: normalise, cut or crossfade, duck music under narration, export."""
+    clips = PARAMS.get("clips") or []
+    if isinstance(clips, str):
+        clips = [clips]
+    if not clips and SRC.startswith("http"):
+        clips = [SRC]
+    if not clips:
+        raise ValueError("kam se kam ek clip chahiye (public URL)")
+    os.makedirs(WORK, exist_ok=True)
+    local = []
+    for i, u in enumerate(clips[:12]):
+        u = str(u).strip()
+        if not u.startswith("http"):
+            raise ValueError("clip public http(s) URL hona chahiye")
+        path = os.path.join(WORK, "clip%02d.mp4" % i)
+        open(path, "wb").write(urllib.request.urlopen(urllib.request.Request(u, headers=UA), timeout=300).read())
+        local.append(path)
+    for k in ("narration", "music"):
+        v = str(PARAMS.get(k) or "").strip()
+        if v.startswith("http"):
+            ext = os.path.splitext(v.split("?")[0])[1] or ".wav"
+            path = os.path.join(WORK, k + ext)
+            open(path, "wb").write(urllib.request.urlopen(urllib.request.Request(v, headers=UA), timeout=300).read())
+            PARAMS[k] = path
+    out = os.path.join(WORK, "film.mp4")
+    cmd = [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "film_assemble.py"),
+           "--clips", *local, "--aspect", str(PARAMS.get("aspect") or "16:9"),
+           "--fps", str(PARAMS.get("fps") or 24), "--xfade", str(PARAMS.get("xfade") or 0),
+           "--out", out, "--run"]
+    if PARAMS.get("narration"):
+        cmd += ["--narration", PARAMS["narration"]]
+    if PARAMS.get("music"):
+        cmd += ["--music", PARAMS["music"]]
+    p = run(cmd, timeout=1800, check=False)
+    print((p.stdout or "")[-1200:], flush=True)
+    print((p.stderr or "")[-1200:], flush=True)
+    if not os.path.exists(out) or os.path.getsize(out) < 10000:
+        raise RuntimeError("film assemble fail (exit %s): %s" % (p.returncode, ((p.stderr or p.stdout or "")[-400:])))
+    print("film", os.path.getsize(out), "bytes", flush=True)
+    post_file(out, name="film.mp4")
+    post_note("film ready: " + str(len(local)) + " clips, " + str(PARAMS.get("aspect") or "16:9") +
+              ", crossfade " + str(PARAMS.get("xfade") or 0) + "s, music ducked under narration.")
+
+
 def post_note(text):
     h = dict(UA)
     h["Authorization"] = "Bearer " + SECRET
@@ -209,6 +254,9 @@ def main():
         return
     if ACTION == "videobreakdown":
         videobreakdown_job()
+        return
+    if ACTION == "filmassemble":
+        filmassemble_job()
         return
     src, name = fetch_source()
     stem = os.path.splitext(os.path.basename(src))[0]
