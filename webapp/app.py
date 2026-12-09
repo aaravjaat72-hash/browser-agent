@@ -1977,6 +1977,22 @@ def lang_line_for():
             else "\nMax's language for this conversation is English: reply in English.")
 
 
+def llm_devtools_line(user_text):
+    """One strict retry when the model's reply dropped the DEVTOOLS marker."""
+    sys_p = (SYSTEM + lang_line_for() +
+             "\nThe user's message asks for a page inspection. Reply with EXACTLY one line and nothing else: "
+             "DEVTOOLS: <action> | <url> | <selector ya js>. "
+             "action is one of dom, element, screenshot, console, network, eval, perf, a11y. "
+             "element and screenshot need a CSS selector, eval needs a short read-only JS expression. "
+             "If the message names no URL, use the last URL that appeared in the chat. No other words.")
+    msgs = [{"role": "system", "content": sys_p}]
+    with LOCK:
+        hist = [m for m in STATE["messages"] if m["role"] in ("user", "agent")][-6:]
+    for m in hist:
+        msgs.append({"role": "user" if m["role"] == "user" else "assistant", "content": (m["text"] or "")[:800]})
+    return nv_chat(msgs, max_tokens=200)
+
+
 def handle(text, owner=False):
     reply = None
     for _attempt in range(2):
@@ -2099,6 +2115,21 @@ def handle(text, owner=False):
         except Exception as e:
             add("agent", "Image nahi ban payi (" + str(e)[:100] + "). Thodi der me phir try karo.")
         return
+    if not devtools and not (task or image or video or story or video3d or media or artv or heavy):
+        _low = (text or "").lower()
+        _wants = any(w in _low for w in ("dom", "element", "console", "network", "a11y", "accessib",
+                                         "performance", "lighthouse", "screenshot", "inspect", "devtools",
+                                         "js eval", "read-only js", "read only js"))
+        _has_url = ("http" in _low) or bool(re.search(
+            r"\b[a-z0-9-]+\.(com|org|net|io|in|dev|co|ai|app|me|xyz|info|gov|edu)\b", _low))
+        if _wants and _has_url:
+            try:
+                _retry = llm_devtools_line(text)
+            except Exception:
+                _retry = None
+            for _line in (_retry or "").splitlines():
+                if "DEVTOOLS:" in _line.upper():
+                    devtools = re.split(r"(?i)DEVTOOLS:", _line, maxsplit=1)[1].strip(); break
     if devtools:
         if pre: add("agent", pre)
         _d = devtools.strip()
