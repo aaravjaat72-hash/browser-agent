@@ -1,0 +1,44 @@
+name: mc-proto
+on:
+  workflow_dispatch:
+run-name: "motion-canvas prototype"
+permissions:
+  contents: read
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Install tools
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg fonts-noto-core >/dev/null
+      - name: npm install
+        working-directory: agent/mc_sample
+        run: npm install --no-audit --no-fund
+      - name: Build project bundle
+        working-directory: agent/mc_sample
+        run: npx vite build
+      - name: Capture frames (puppeteer, deterministic seek)
+        run: node agent/mc_sample/capture.mjs
+      - name: Assemble MC video
+        run: |
+          TOTAL=$(python3 -c "import json;print(json.load(open('/tmp/mc/mix.json'))['total'])")
+          ffmpeg -y -framerate 30 -i /tmp/mc/frames/f%06d.png -t "$TOTAL" -c:v libx264 -preset veryfast -crf 20 -pix_fmt yuv420p /tmp/mc/silent.mp4
+          bash agent/mc_sample/mix_audio.sh
+          ffmpeg -y -i /tmp/mc/silent.mp4 -i /tmp/mc/audio.m4a -c:v copy -c:a copy -shortest /tmp/mc/mc.mp4
+          ffprobe -v quiet -show_entries format=duration -of csv=p=0 /tmp/mc/mc.mp4
+      - name: Render current-renderer version (same story, same recipe)
+        run: python3 agent/mc_sample/make_current.py
+      - name: Upload comparison videos
+        uses: actions/upload-artifact@v4
+        with:
+          name: mc-comparison
+          path: |
+            /tmp/mc/mc.mp4
+            /tmp/mc/current.mp4
+          retention-days: 14

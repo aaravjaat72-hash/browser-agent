@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "shared": {
+    "background": "rgb(11,14,23)",
+    "range": [0, null],
+    "size": {"x": 720, "y": 1280},
+    "audioOffset": 0
+  },
+  "preview": {"fps": 30, "resolutionScale": 1},
+  "rendering": {"fps": 30, "resolutionScale": 1, "colorSpace": "srgb", "fileType": "image/png", "quality": 1}
+}
