@@ -17,7 +17,8 @@ def run(cmd, timeout=1800, check=True):
     print("+", cmd[0], os.path.basename(str(cmd[-1])), flush=True)
     p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     if check and p.returncode != 0:
-        raise RuntimeError(cmd[0] + " failed: " + (p.stderr or "")[-300:])
+        msg = ((p.stderr or "")[-600:] + " | out: " + (p.stdout or "")[-300:]).strip()
+        raise RuntimeError(cmd[0] + " failed: " + msg)
     return p
 
 
@@ -112,6 +113,7 @@ def main():
 
     elif ACTION == "bgremove":
         out = os.path.join(WORK, "nobg.png")
+        os.environ.setdefault("U2NET_HOME", os.path.join(WORK, "u2net"))
         run(["rembg", "i", src, out], timeout=1200)
         post_file(out, name=os.path.splitext(name)[0] + "-nobg.png")
 
