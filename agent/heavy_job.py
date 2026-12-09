@@ -87,7 +87,39 @@ def ocr(src):
     return open(base + ".txt").read().strip()
 
 
+def sfx_job():
+    """earshot renders a sound effect from a plain-words brief, CPU only, no model download."""
+    brief = (PARAMS.get("brief") or SRC or "").strip()[:300]
+    if not brief:
+        raise ValueError("sound ka description chahiye")
+    os.makedirs(WORK, exist_ok=True)
+    out = os.path.join(WORK, "sfx.wav")
+    p = run(["earshot", "make", brief, "-o", out], timeout=900, check=False)
+    print((p.stdout or "")[-1200:], flush=True)
+    if p.returncode != 0 or not os.path.exists(out):
+        raise RuntimeError("earshot fail: " + ((p.stderr or "")[-400:] or "no output"))
+    print("sfx bytes:", os.path.getsize(out))
+    post_file(out, name="sfx.wav")
+    if p.stdout:
+        post_note(p.stdout.strip()[:600])
+
+
+def post_note(text):
+    h = dict(UA)
+    h["Authorization"] = "Bearer " + SECRET
+    body = json.dumps({"kind": "answer", "text": text[:2000]}).encode()
+    h["Content-Type"] = "application/json"
+    req = urllib.request.Request(APP + "/job/%s/event" % MID, body, headers=h, method="POST")
+    try:
+        urllib.request.urlopen(req, timeout=60).read()
+    except Exception as e:
+        print("note post failed:", type(e).__name__, flush=True)
+
+
 def main():
+    if ACTION == "sfx":
+        sfx_job()
+        return
     src, name = fetch_source()
     stem = os.path.splitext(os.path.basename(src))[0]
 

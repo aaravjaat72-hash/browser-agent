@@ -2,7 +2,7 @@ name: heavy
 on:
   workflow_dispatch:
     inputs:
-      action: { description: "ocr|office2pdf|pdfcompress|bgremove", required: true }
+      action: { description: "ocr|office2pdf|pdfcompress|bgremove|sfx", required: true }
       mid: { description: "job id", required: true }
       src: { description: "fid:xxx or public URL", required: true }
       params: { description: "JSON params", required: false, default: "{}" }
@@ -47,6 +47,10 @@ jobs:
             pdfsplit|imageresize)
               pip install -q pypdf pillow
               python -c "import pypdf, PIL; print('pdf/img libs ok')"
+              ;;
+            sfx)
+              pip install -q "earshot @ git+https://github.com/Leonxlnx/earshot"
+              python -c "import earshot; print('earshot ok')"
               ;;
             bgremove)
               pip install -q "rembg[cpu]" onnxruntime >/dev/null 2>&1 || pip install -q rembg onnxruntime

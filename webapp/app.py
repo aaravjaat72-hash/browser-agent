@@ -1007,6 +1007,29 @@ def _hi_words(n):
     return " ".join(parts)
 
 
+def audio_tool(inp):
+    q = (inp or "").strip()
+    if not q:
+        return "Kya audio dhoondhun? (jaise: rain ambience, footsteps on gravel, whoosh)"
+    url = ("https://api.openverse.org/v1/audio/?q=%s&page_size=5&license_type=all-cc"
+           % urllib.parse.quote(q[:120]))
+    d = _json_get(url)
+    res = d.get("results") or []
+    if not res:
+        return "Openverse pe is query ke liye kuch nahi mila: " + q
+    out = ["Openverse audio (%s results, CC licensed - credit dena zaroori):" % d.get("result_count", len(res))]
+    for r in res[:5]:
+        dur = r.get("duration") or 0
+        out.append("- %s | %s | %s %s | %s | %ss\n  %s" % (
+            (r.get("title") or "untitled")[:70],
+            (r.get("creator") or "unknown")[:40],
+            (r.get("license") or "").upper(), r.get("license_version") or "",
+            (r.get("provider") or ""),
+            round(dur / 1000.0, 1) if dur else "?",
+            r.get("url") or ""))
+    return "\n".join(out)
+
+
 def numwords_tool(inp):
     s0 = (inp or "").strip()
     if not s0:
@@ -1123,6 +1146,8 @@ def run_tool(name, inp):
         return rdap_tool(inp)
     if name == "news":
         return news_tool(inp)
+    if name == "audio":
+        return audio_tool(inp)
     if name == "numwords":
         return numwords_tool(inp)
     if name == "pincode":
@@ -1445,7 +1470,8 @@ HEAVY_ACTIONS = {"ocr": {"png", "jpg", "jpeg", "webp", "gif", "bmp", "pdf"},
                   "pdfcompress": {"pdf"},
                   "pdfsplit": {"pdf"},
                   "imageresize": {"png", "jpg", "jpeg", "webp", "bmp"},
-                  "bgremove": {"png", "jpg", "jpeg", "webp"}}
+                  "bgremove": {"png", "jpg", "jpeg", "webp"},
+                  "sfx": {"wav"}}
 
 
 def dispatch_heavy(mid, action, src, params):
@@ -1474,7 +1500,7 @@ def gen_heavy(spec, raw):
               "split": "pdfsplit", "pages": "pdfsplit", "resize": "imageresize", "image": "imageresize",
               "bg": "bgremove", "background": "bgremove"}.get(action, action)
     if action not in HEAVY_ACTIONS:
-        add("agent", "Ye file action samajh nahi aaya. Options: ocr, office2pdf, pdfcompress, bgremove.")
+        add("agent", "Ye file action samajh nahi aaya. Options: ocr, office2pdf, pdfcompress, bgremove, sfx.")
         return
     src = parts[1] if len(parts) > 1 else ""
     params = {}
@@ -1483,6 +1509,18 @@ def gen_heavy(spec, raw):
             if "=" in kv:
                 k, v = kv.split("=", 1)
                 params[k.strip().lower()] = v.strip()
+    if action == "sfx":
+        brief = " | ".join([x for x in parts[1:] if x]).strip()[:300]
+        if not brief:
+            add("agent", "Kaisa sound chahiye? Jaise: rain on window, footstep on gravel, soft whoosh.")
+            return
+        mid = uuid.uuid4().hex[:10]
+        add("system", "Sound effect GitHub runner pe ban raha hai (sfx, ~2-3 min). Ready hote hi chat me aa jayega.")
+        try:
+            dispatch_heavy(mid, "sfx", brief, {"brief": brief})
+        except Exception as e:
+            add("agent", "SFX job dispatch nahi hua (" + str(e)[:100] + ").")
+        return
     if not src or src.lower() in ("latest", "file", "ye", "this"):
         fid = latest_fid(HEAVY_ACTIONS[action])
         if not fid:
@@ -1491,7 +1529,7 @@ def gen_heavy(spec, raw):
         src = "fid:" + fid
     mid = uuid.uuid4().hex[:10]
     eta = {"ocr": "~1-3 min", "office2pdf": "~1-2 min", "pdfcompress": "~1-2 min", "pdfsplit": "~1 min",
-           "imageresize": "~1 min", "bgremove": "~2-4 min"}.get(action, "~2 min")
+           "imageresize": "~1 min", "bgremove": "~2-4 min", "sfx": "~2-3 min"}.get(action, "~2 min")
     add("system", "File job GitHub runner pe chal raha hai (" + action + ", " + eta + "). Ready hote hi chat me aa jayega.")
     try:
         dispatch_heavy(mid, action, src, params)
@@ -1807,7 +1845,7 @@ SYSTEM = ("You are the built-in assistant of Max's private browser-agent web app
           "If Max asks for a 3D video, 3D clip, 3D animation or realistic 3D render (words like 3D, three.js, blender), put the 3D scene description on ONE line starting with \"VIDEO3D: \" (detailed English prompt). It renders on the runner and appears in the chat when ready. "
           "If Max asks to download a public video, or to trim, convert, compress, transcribe, add subtitles to, or cut shorts from a video or audio he sent or linked, put the job on ONE line starting with \"MEDIA: \" in the form: MEDIA: <action> | <source> | <params>. action is one of: download, trim, convert, compress, transcribe, subtitles, shorts. source is the file URL, or the word latest for the newest video/audio Max uploaded, or fid:xxxx if he names one. params is comma key=value, only when needed (trim: start=10,end=25; convert: format=mp3 or gif or mp4; compress: crf=30; shorts: count=3,length=45). Downloads only from ordinary public sites; never paid-course or DRM platforms. "
           "If Max asks for an art-style video or animation (madhubani, warli, anime, ink wash, paper cut, stained glass, ukiyo-e, shadow puppet, blueprint or mughal miniature style), put the style and subject on ONE line starting with \"ARTV: \" (for example: ARTV: madhubani elephant walking through a jungle). The artwork is painted by the image model in that style and animated automatically. "
-          "If Max sends a photo/scan/PDF and asks to read or extract its text (OCR), or asks to convert a Word/PowerPoint/Excel file to PDF, shrink a PDF, or remove a photo's background, put the job on ONE line starting with \"HEAVY: \" in the form: HEAVY: <action> | <source> | <params>. action is one of: ocr, office2pdf, pdfcompress, pdfsplit (pages=1-3), imageresize (width=800 or height=800, format=webp), bgremove. source is the word latest for the newest matching file Max uploaded, or fid:xxxx if he names one, or a public file URL. params only when needed (ocr: lang=eng+hin). Never say you cannot read a scanned file or convert a document - use this line. "
+          "If Max sends a photo/scan/PDF and asks to read or extract its text (OCR), or asks to convert a Word/PowerPoint/Excel file to PDF, shrink a PDF, or remove a photo's background, put the job on ONE line starting with \"HEAVY: \" in the form: HEAVY: <action> | <source> | <params>. action is one of: ocr, office2pdf, pdfcompress, pdfsplit (pages=1-3), imageresize (width=800 or height=800, format=webp), bgremove, sfx. For sfx the source field is the sound described in plain words instead of a file (HEAVY: sfx | rain on a window | ). source is the word latest for the newest matching file Max uploaded, or fid:xxxx if he names one, or a public file URL. params only when needed (ocr: lang=eng+hin). Never say you cannot read a scanned file or convert a document - use this line. "
           "If Max asks to inspect a page the way DevTools does - the DOM or page structure, one element's details, a screenshot of just one element, console errors, network requests, a performance or Lighthouse-style check, an accessibility check, or a read-only JavaScript value from a page - put it on ONE line starting with \"DEVTOOLS: \" in the form: DEVTOOLS: <action> | <url> | <selector ya js>. Actions: dom, element, screenshot, console, network, eval, perf, a11y. eval is read-only only: no page changes, no network calls, no cookies or storage. These run in the browser agent, so say the check is running rather than guessing the result. "
           "If Max asks for a QR code (qr banao, qr code), put the exact content (link or text) on ONE line starting with \"QRCODE: \". The QR image is shown in the chat automatically. "
           "Engine words in Max's message ('obscura', 'firefox', 'webkit', 'safari', 'chromium', 'chrome') only choose which browser engine runs the task: it is still a normal "
@@ -1952,6 +1990,7 @@ def llm_chat():
              {"name": "dns", "desc": "DNS records of a domain (input: example.com MX)"},
              {"name": "rdap", "desc": "domain registration info: registrar, created, expiry, age (input: example.com)"},
              {"name": "news", "desc": "latest news headlines (input: topic, empty for India top stories)"},
+             {"name": "audio", "desc": "free CC-licensed sound effects and music search (Openverse), with creator and license for credit (input: rain ambience)"},
              {"name": "numwords", "desc": "number to words in English or Hindi, for invoices/cheques (input: 2500 rupees hindi)"},
              {"name": "pincode", "desc": "India PIN code se area, district, state (input: 110001)"},
              {"name": "ifsc", "desc": "IFSC code se bank branch details (input: HDFC0000123)"}]
