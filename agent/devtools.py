@@ -30,7 +30,14 @@ APP = os.environ["APP_URL"].rstrip("/")
 JOB_ID = os.environ["JOB_ID"]
 JOB_SECRET = os.environ["JOB_SECRET"]
 TASK = os.environ.get("TASK", "")
-SPEC = TASK[len("DEVTOOLS"):].strip() if TASK.upper().startswith("DEVTOOLS") else TASK.strip()
+SPEC = TASK.strip()
+while True:
+    if SPEC.upper().startswith("DEVTOOLS"):
+        SPEC = SPEC[len("DEVTOOLS"):].strip()
+    if SPEC.startswith(":"):
+        SPEC = SPEC[1:].strip()
+    else:
+        break
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"}
 MAX_TEXT = 3000
 

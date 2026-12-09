@@ -2101,7 +2101,11 @@ def handle(text, owner=False):
         return
     if devtools:
         if pre: add("agent", pre)
-        task = "DEVTOOLS " + devtools
+        _d = devtools.strip()
+        while _d.upper().startswith("DEVTOOLS"):
+            _d = _d[len("DEVTOOLS"):].strip()
+        _d = _d.lstrip(":").strip()
+        task = "DEVTOOLS " + _d
         pre = None
     if not task:
         add("agent", reply.strip()); return
