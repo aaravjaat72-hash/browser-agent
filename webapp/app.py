@@ -2084,8 +2084,8 @@ def handle(text, owner=False):
         u = line.strip().upper()
         if "DEVTOOLS:" in u:
             devtools = re.split(r"(?i)DEVTOOLS:", line, maxsplit=1)[1].strip(); break
-        if u.startswith("HEAVY:"):
-            heavy = line.split(":", 1)[1].strip(); break
+        if "HEAVY:" in u:
+            heavy = re.split(r"(?i)HEAVY:", line, maxsplit=1)[1].strip(); break
         if u.startswith("ARTV:"):
             artv = line.split(":", 1)[1].strip(); break
         if u.startswith("MEDIA:"):
@@ -2169,6 +2169,11 @@ def handle(text, owner=False):
             for _line in (_retry or "").splitlines():
                 if "DEVTOOLS:" in _line.upper():
                     devtools = re.split(r"(?i)DEVTOOLS:", _line, maxsplit=1)[1].strip(); break
+    if task and task.upper().startswith("HEAVY:"):
+        # the model sometimes wraps a heavy job inside a TASK line; unwrap it
+        heavy = task.split(":", 1)[1].strip(); task = None
+    if task and task.upper().startswith("DEVTOOLS:"):
+        devtools = task.split(":", 1)[1].strip(); task = None
     if devtools:
         if pre: add("agent", pre)
         _d = devtools.strip()
