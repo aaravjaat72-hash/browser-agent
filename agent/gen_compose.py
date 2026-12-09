@@ -82,7 +82,8 @@ Hard rules:
 - Scripts ONLY from local files: assets/gsap.min.js and (for 3D) assets/three.min.js. No CDNs, no external images or fonts.
 - If 3D: renderer + draw(t) pattern exactly like the template - draw(t) called from the timeline's onUpdate and once at t=0. Camera z ~6-9, add a DirectionalLight and an AmbientLight like the template.
 - The 3D object must visibly rotate/move for the ENTIRE {secs} seconds. No static intros, no fade to black, no blank sections.
-- Output ONLY the HTML file, no markdown fences, no explanation.
+- Keep the composition COMPACT (aim under 500 lines): few objects, simple tweens. No long keyframe lists.
+- Output ONLY the complete HTML file ending with </html>, no markdown fences, no explanation.
 
 WORKING TEMPLATE (adapt, do not copy its look):
 """ + SAMPLE
@@ -91,7 +92,7 @@ def llm(prompt):
     body = json.dumps({"model": MODEL, "messages": [
         {"role": "system", "content": RULES.replace("{secs}", SECONDS)},
         {"role": "user", "content": "Video request: " + PROMPT}],
-        "temperature": 0.5, "max_tokens": 6000}).encode()
+        "temperature": 0.5, "max_tokens": 14000}).encode()
     req = urllib.request.Request(NV, data=body, headers={
         "Authorization": "Bearer " + KEY, "Content-Type": "application/json",
         "User-Agent": "Mozilla/5.0"})
@@ -100,14 +101,21 @@ def llm(prompt):
 
 def main():
     out = ""
-    try:
-        out = llm(PROMPT).strip()
-        out = re.sub(r"^```[a-z]*\n?|```$", "", out, flags=re.M).strip()
-    except Exception as e:
-        print("llm failed:", str(e)[:150])
+    for attempt in range(2):
+        try:
+            out = llm(PROMPT).strip()
+            out = re.sub(r"^```[a-z]*\n?|```$", "", out, flags=re.M).strip()
+        except Exception as e:
+            print("llm failed:", str(e)[:150])
+        if out:
+            break
+        print("llm returned empty, retrying" if attempt == 0 else "llm empty again")
     cleaned = re.sub(r'xmlns(:\w+)?="[^"]*"', "", out)  # svg namespaces are identifiers, not fetches
-    ok = ("__timelines" in out and "data-duration" in out and "<html" in out.lower()
+    ok = ("__timelines" in out and "data-duration" in out and "</html>" in out.lower()
           and "http" not in re.sub(r"assets/", "", cleaned))
+    if not ok and out:
+        print("composition rejected: len=%d timelines=%s duration=%s closed=%s" % (
+            len(out), "__timelines" in out, "data-duration" in out, "</html>" in out.lower()))
     if not ok:
         print("fallback: using bundled sample composition")
         src = os.path.join(os.path.dirname(__file__), "hf_sample", "index.html")
