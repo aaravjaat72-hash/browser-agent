@@ -897,6 +897,141 @@ def news_tool(inp):
     return "\n".join(out)
 
 
+_EN_ONES = ("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen "
+            "fifteen sixteen seventeen eighteen nineteen").split()
+_EN_TENS = ("", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety").split()
+_HI_ONES = ("शून्य एक दो तीन चार पाँच छह सात आठ नौ दस ग्यारह बारह तेरह चौदह पंद्रह सोलह सत्रह अठारह उन्नीस").split()
+_HI_TENS = {20: "बीस", 30: "तीस", 40: "चालीस", 50: "पचास", 60: "साठ", 70: "सत्तर", 80: "अस्सी", 90: "नब्बे"}
+_HI_21_99 = {
+    21: "इक्कीस", 22: "बाईस", 23: "तेईस", 24: "चौबीस", 25: "पच्चीस", 26: "छब्बीस", 27: "सत्ताईस", 28: "अट्ठाईस", 29: "उनतीस",
+    31: "इकतीस", 32: "बत्तीस", 33: "तैंतीस", 34: "चौंतीस", 35: "पैंतीस", 36: "छत्तीस", 37: "सैंतीस", 38: "अड़तीस", 39: "उनतालीस",
+    41: "इकतालीस", 42: "बयालीस", 43: "तैंतालीस", 44: "चवालीस", 45: "पैंतालीस", 46: "छियालीस", 47: "सैंतालीस", 48: "अड़तालीस", 49: "उनचास",
+    51: "इक्यावन", 52: "बावन", 53: "तिरेपन", 54: "चौवन", 55: "पचपन", 56: "छप्पन", 57: "सत्तावन", 58: "अट्ठावन", 59: "उनसठ",
+    61: "इकसठ", 62: "बासठ", 63: "तिरसठ", 64: "चौंसठ", 65: "पैंसठ", 66: "छियासठ", 67: "सड़सठ", 68: "अड़सठ", 69: "उनहत्तर",
+    71: "इकहत्तर", 72: "बहत्तर", 73: "तिहत्तर", 74: "चौहत्तर", 75: "पचहत्तर", 76: "छिहत्तर", 77: "सतहत्तर", 78: "अठहत्तर", 79: "उन्यासी",
+    81: "इक्यासी", 82: "बयासी", 83: "तिरासी", 84: "चौरासी", 85: "पचासी", 86: "छियासी", 87: "सत्तासी", 88: "अट्ठासी", 89: "नवासी",
+    91: "इक्यानवे", 92: "बानवे", 93: "तिरानवे", 94: "चौरानवे", 95: "पंचानवे", 96: "छियानवे", 97: "सत्तानवे", 98: "अट्ठानवे", 99: "निन्यानवे",
+}
+
+
+def _en_below100(n):
+    if n < 20:
+        return _EN_ONES[n]
+    return _EN_TENS[n // 10] + ("-" + _EN_ONES[n % 10] if n % 10 else "")
+
+
+def _en_below1000(n):
+    if n < 100:
+        return _en_below100(n)
+    rest = n % 100
+    return _EN_ONES[n // 100] + " hundred" + (" " + _en_below100(rest) if rest else "")
+
+
+def _en_words(n):
+    if n == 0:
+        return "zero"
+    parts = []
+    for div, name in ((10 ** 7, "crore"), (10 ** 5, "lakh"), (1000, "thousand")):
+        q, n = divmod(n, div)
+        if q:
+            parts.append((_en_words(q) if div >= 10 ** 5 else _en_below1000(q)) + " " + name)
+    if n:
+        parts.append(_en_below1000(n))
+    return " ".join(parts)
+
+
+def _hi_below100(n):
+    if n < 20:
+        return _HI_ONES[n]
+    if n % 10 == 0:
+        return _HI_TENS[n]
+    return _HI_21_99.get(n) or (_HI_TENS[n - n % 10] + " " + _HI_ONES[n % 10])
+
+
+def _hi_words(n):
+    if n == 0:
+        return "शून्य"
+    parts = []
+    for div, name in ((10 ** 7, "करोड़"), (10 ** 5, "लाख"), (1000, "हज़ार"), (100, "सौ")):
+        q, n = divmod(n, div)
+        if q:
+            parts.append((_hi_words(q) if div >= 10 ** 5 else _hi_below100(q)) + " " + name)
+    if n:
+        parts.append(_hi_below100(n))
+    return " ".join(parts)
+
+
+def numwords_tool(inp):
+    s0 = (inp or "").strip()
+    if not s0:
+        return "Number do. Jaise: 1234567 ya 2500 rupees hindi"
+    m = re.search(r"-?\d[\d,]*", s0)
+    if not m:
+        return "Number nahi mila"
+    raw = m.group(0).replace(",", "")
+    try:
+        val = float(raw)
+    except ValueError:
+        return "Number samajh nahi aaya: " + raw
+    hindi = bool(re.search(r"hindi|हिंदी|हिन्दी", s0.lower()))
+    rupees = bool(re.search(r"rupee|rupaye|rs\b|₹|amount|paisa", s0.lower()))
+    whole = int(abs(val))
+    frac = int(round((abs(val) - whole) * 100))
+    if hindi:
+        out = _hi_words(whole)
+        if rupees:
+            out = out + " रुपये"
+        if frac:
+            out = out + (" और " + _hi_below100(frac) + " पैसे" if rupees else " दशमलव " + _hi_below100(frac))
+    else:
+        out = _en_words(whole)
+        if rupees:
+            out = out + " rupees"
+        if frac:
+            out = out + (" and " + _en_below100(frac) + " paise" if rupees else " point " + _en_below100(frac))
+    if val < 0:
+        out = ("minus " if not hindi else "ऋण ") + out
+    return "%s = %s" % (raw, out)
+
+
+def pincode_tool(inp):
+    pin = re.sub(r"\D", "", inp or "")
+    if len(pin) != 6:
+        return "6-digit PIN code do. Jaise: 110001"
+    try:
+        d = _json_get("https://api.postalpincode.in/pincode/" + pin, timeout=25)
+    except Exception as e:
+        return "PIN lookup fail: " + str(e)[:80]
+    if not isinstance(d, list) or not d or str(d[0].get("Status")).lower() != "success":
+        return "PIN " + pin + " ka data nahi mila"
+    po = d[0].get("PostOffice") or []
+    if not po:
+        return "PIN " + pin + " ka data nahi mila"
+    p0 = po[0]
+    names = sorted({x.get("Name", "") for x in po if x.get("Name")})[:8]
+    out = ["PIN %s: %s, %s" % (pin, p0.get("District", ""), p0.get("State", "")),
+           "division: " + str(p0.get("Division", "")) + ", region: " + str(p0.get("Region", "")),
+           "areas: " + ", ".join(names)]
+    return "\n".join(out)
+
+
+def ifsc_tool(inp):
+    code = re.sub(r"[^A-Za-z0-9]", "", inp or "").upper()
+    if len(code) != 11:
+        return "11-character IFSC code do. Jaise: HDFC0000123"
+    try:
+        d = _json_get("https://ifsc.razorpay.com/" + code, timeout=25)
+    except Exception as e:
+        return "IFSC " + code + " nahi mila (" + str(e)[:60] + ")"
+    if not isinstance(d, dict) or not d.get("BANK"):
+        return "IFSC " + code + " nahi mila"
+    return "\n".join([code + ": " + str(d.get("BANK", "")),
+                       "branch: " + str(d.get("BRANCH", "")),
+                       "address: " + str(d.get("ADDRESS", ""))[:160],
+                       "city: " + str(d.get("CITY", "")) + ", " + str(d.get("STATE", "")),
+                       "contact: " + str(d.get("CONTACT", ""))])
+
+
 def run_tool(name, inp):
     if name == "web_search":
         return web_search_tool(inp)
@@ -942,6 +1077,12 @@ def run_tool(name, inp):
         return rdap_tool(inp)
     if name == "news":
         return news_tool(inp)
+    if name == "numwords":
+        return numwords_tool(inp)
+    if name == "pincode":
+        return pincode_tool(inp)
+    if name == "ifsc":
+        return ifsc_tool(inp)
     for t in mcp_tools_cached():
         if t["name"] == name:
             try:
@@ -1756,7 +1897,10 @@ def llm_chat():
              {"name": "dates", "desc": "date maths: days between two dates, weekday, date +N days, age (input: 2026-01-07 to 2026-12-25)"},
              {"name": "dns", "desc": "DNS records of a domain (input: example.com MX)"},
              {"name": "rdap", "desc": "domain registration info: registrar, created, expiry, age (input: example.com)"},
-             {"name": "news", "desc": "latest news headlines (input: topic, empty for India top stories)"}]
+             {"name": "news", "desc": "latest news headlines (input: topic, empty for India top stories)"},
+             {"name": "numwords", "desc": "number to words in English or Hindi, for invoices/cheques (input: 2500 rupees hindi)"},
+             {"name": "pincode", "desc": "India PIN code se area, district, state (input: 110001)"},
+             {"name": "ifsc", "desc": "IFSC code se bank branch details (input: HDFC0000123)"}]
     tools += mcp_tools_cached()
     tools_line = "\nAvailable tools (use via the TOOL: line): " + "; ".join(
         "%s - %s" % (t["name"], t.get("desc", "")) for t in tools[:24])
