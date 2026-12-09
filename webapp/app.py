@@ -1253,6 +1253,61 @@ def latest_video_fid():
         return None
 
 
+HEAVY_ACTIONS = {"ocr": {"png", "jpg", "jpeg", "webp", "gif", "bmp", "pdf"},
+                  "office2pdf": {"docx", "pptx", "xlsx", "ppt", "doc", "odt", "txt", "md", "csv"},
+                  "pdfcompress": {"pdf"},
+                  "bgremove": {"png", "jpg", "jpeg", "webp"}}
+
+
+def dispatch_heavy(mid, action, src, params):
+    body = json.dumps({"ref": "main", "inputs": {"action": action, "mid": mid, "src": src[:1500],
+                                                 "params": json.dumps(params)[:800]}}).encode()
+    req = urllib.request.Request(f"https://api.github.com/repos/{CFG['repo']}/actions/workflows/heavy.yml/dispatches", body,
+                                 {"Authorization": "Bearer " + CFG["gh_token"], "Accept": "application/vnd.github+json"}, method="POST")
+    urllib.request.urlopen(req, timeout=30).read()
+
+
+def latest_fid(exts):
+    try:
+        cands = [(os.path.getmtime(os.path.join(PDF_DIR, x)), x) for x in os.listdir(PDF_DIR)
+                 if x.rsplit(".", 1)[-1].lower() in exts and len(x.rsplit(".", 1)[0]) == 10]
+        if not cands:
+            return None
+        return max(cands)[1].rsplit(".", 1)[0]
+    except Exception:
+        return None
+
+
+def gen_heavy(spec, raw):
+    parts = [x.strip() for x in spec.split("|")]
+    action = (parts[0] if parts else "").lower()
+    action = {"text": "ocr", "scan": "ocr", "ocr": "ocr", "pdf": "office2pdf", "compress": "pdfcompress",
+              "bg": "bgremove", "background": "bgremove"}.get(action, action)
+    if action not in HEAVY_ACTIONS:
+        add("agent", "Ye file action samajh nahi aaya. Options: ocr, office2pdf, pdfcompress, bgremove.")
+        return
+    src = parts[1] if len(parts) > 1 else ""
+    params = {}
+    if len(parts) > 2:
+        for kv in parts[2].split(","):
+            if "=" in kv:
+                k, v = kv.split("=", 1)
+                params[k.strip().lower()] = v.strip()
+    if not src or src.lower() in ("latest", "file", "ye", "this"):
+        fid = latest_fid(HEAVY_ACTIONS[action])
+        if not fid:
+            add("agent", "Is action ke liye koi matching file nahi mili. Pehle file bhejo (ya public link do).")
+            return
+        src = "fid:" + fid
+    mid = uuid.uuid4().hex[:10]
+    eta = {"ocr": "~1-3 min", "office2pdf": "~1-2 min", "pdfcompress": "~1-2 min", "bgremove": "~2-4 min"}.get(action, "~2 min")
+    add("system", "File job GitHub runner pe chal raha hai (" + action + ", " + eta + "). Ready hote hi chat me aa jayega.")
+    try:
+        dispatch_heavy(mid, action, src, params)
+    except Exception as e:
+        add("agent", "File job dispatch nahi hua (" + str(e)[:100] + ").")
+
+
 def gen_media(spec, raw):
     parts = [p.strip() for p in spec.split("|")]
     action = (parts[0] if parts else "").lower()
@@ -1561,6 +1616,7 @@ SYSTEM = ("You are the built-in assistant of Max's private browser-agent web app
           "If Max asks for a 3D video, 3D clip, 3D animation or realistic 3D render (words like 3D, three.js, blender), put the 3D scene description on ONE line starting with \"VIDEO3D: \" (detailed English prompt). It renders on the runner and appears in the chat when ready. "
           "If Max asks to download a public video, or to trim, convert, compress, transcribe, add subtitles to, or cut shorts from a video or audio he sent or linked, put the job on ONE line starting with \"MEDIA: \" in the form: MEDIA: <action> | <source> | <params>. action is one of: download, trim, convert, compress, transcribe, subtitles, shorts. source is the file URL, or the word latest for the newest video/audio Max uploaded, or fid:xxxx if he names one. params is comma key=value, only when needed (trim: start=10,end=25; convert: format=mp3 or gif or mp4; compress: crf=30; shorts: count=3,length=45). Downloads only from ordinary public sites; never paid-course or DRM platforms. "
           "If Max asks for an art-style video or animation (madhubani, warli, anime, ink wash, paper cut, stained glass, ukiyo-e, shadow puppet, blueprint or mughal miniature style), put the style and subject on ONE line starting with \"ARTV: \" (for example: ARTV: madhubani elephant walking through a jungle). The artwork is painted by the image model in that style and animated automatically. "
+          "If Max sends a photo/scan/PDF and asks to read or extract its text (OCR), or asks to convert a Word/PowerPoint/Excel file to PDF, shrink a PDF, or remove a photo's background, put the job on ONE line starting with \"HEAVY: \" in the form: HEAVY: <action> | <source> | <params>. action is one of: ocr, office2pdf, pdfcompress, bgremove. source is the word latest for the newest matching file Max uploaded, or fid:xxxx if he names one, or a public file URL. params only when needed (ocr: lang=eng+hin). Never say you cannot read a scanned file or convert a document - use this line. "
           "If Max asks for a QR code (qr banao, qr code), put the exact content (link or text) on ONE line starting with \"QRCODE: \". The QR image is shown in the chat automatically. "
           "Engine words in Max's message ('obscura', 'firefox', 'webkit', 'safari', 'chromium', 'chrome') only choose which browser engine runs the task: it is still a normal "
           "browser task, so emit the TASK line exactly as usual and do not mention engines to Max. "
@@ -1770,9 +1826,11 @@ def handle(text, owner=False):
         # tool follow-up answers are final text - never re-scan them for intent lines
         add("agent", reply.strip())
         return
-    task = image = video = story = video3d = qrcode = media = artv = None
+    task = image = video = story = video3d = qrcode = media = artv = heavy = None
     for line in reply.splitlines():
         u = line.strip().upper()
+        if u.startswith("HEAVY:"):
+            heavy = line.split(":", 1)[1].strip(); break
         if u.startswith("ARTV:"):
             artv = line.split(":", 1)[1].strip(); break
         if u.startswith("MEDIA:"):
@@ -1797,9 +1855,13 @@ def handle(text, owner=False):
                 task = ln.split(":", 1)[1].strip()
                 pre = "\n".join(lines[:i]).strip() or None
                 break
-    if (task or image or video or story or video3d or media or artv) and pre is None and ("TASK:" in reply.upper() or "IMAGE:" in reply.upper() or "VIDEO:" in reply.upper() or "STORY:" in reply.upper() or "VIDEO3D:" in reply.upper() or "MEDIA:" in reply.upper() or "ARTV:" in reply.upper()):
-        marker = "TASK:" if task else ("IMAGE:" if image else ("VIDEO3D:" if video3d else ("ARTV:" if artv else ("MEDIA:" if media else ("VIDEO:" if video else "STORY:")))))
+    if (task or image or video or story or video3d or media or artv or heavy) and pre is None and ("TASK:" in reply.upper() or "IMAGE:" in reply.upper() or "VIDEO:" in reply.upper() or "STORY:" in reply.upper() or "VIDEO3D:" in reply.upper() or "MEDIA:" in reply.upper() or "ARTV:" in reply.upper() or "HEAVY:" in reply.upper()):
+        marker = "TASK:" if task else ("IMAGE:" if image else ("VIDEO3D:" if video3d else ("HEAVY:" if heavy else ("ARTV:" if artv else ("MEDIA:" if media else ("VIDEO:" if video else "STORY:"))))))
         pre = reply[:reply.upper().rfind(marker)].strip() or None
+    if heavy:
+        if pre: add("agent", pre)
+        gen_heavy(heavy, text)
+        return
     if artv:
         if pre: add("agent", pre)
         gen_artvid(artv, text)
@@ -2335,7 +2397,7 @@ IMG_EXTS = {"png", "jpg", "jpeg", "webp", "gif"}
 TXT_EXTS = {"txt", "csv", "md", "docx"}
 AUDIO_EXTS = {"mp3", "m4a", "wav", "ogg", "opus", "webm"}
 VIDEO_EXTS = {"mp4", "mov", "mkv"}
-UP_EXTS = IMG_EXTS | TXT_EXTS | AUDIO_EXTS | VIDEO_EXTS | {"pdf"}
+UP_EXTS = IMG_EXTS | TXT_EXTS | AUDIO_EXTS | VIDEO_EXTS | {"pdf", "pptx", "xlsx", "ppt"}
 
 
 def docx_text(path):
@@ -2392,7 +2454,7 @@ def upload():
                 pdata = "\n".join((pg.extract_text() or "") for pg in PdfReader(path).pages[:25])
             except Exception:
                 pdata = ""
-        add("file", name, data=pdata[:7000])
+        add("file", name + " (fid:" + fid + ")", data=pdata[:7000])
         kind, url = "pdf", "pdf/" + fid
     elif ext in AUDIO_EXTS:
         try:
@@ -2417,7 +2479,7 @@ def upload():
         data = (request.form.get("text") or "").strip()[:7000]
         if ext == "docx" and not data:
             data = docx_text(path)
-        add("file", name, data=data)
+        add("file", name + " (fid:" + fid + ")", data=data)
         kind, url = "text", ""
     if caption:
         add("user", caption)
@@ -2583,6 +2645,21 @@ def media_src(fid):
         if os.path.isfile(pth):
             with open(pth, "rb") as f:
                 return Response(f.read(), mimetype="application/octet-stream", headers={"X-Ext": "." + ext})
+    abort(404)
+
+
+@app.route("/filesrc/<fid>")
+def file_src(fid):
+    tok = request.headers.get("Authorization", "")
+    if not hmac.compare_digest(tok, "Bearer " + CFG["job_secret"]): abort(403)
+    if not re.fullmatch(r"[0-9a-f]{6,16}", fid): abort(404)
+    for f in os.listdir(PDF_DIR):
+        stem, _, ext = f.rpartition(".")
+        if stem == fid:
+            pth = os.path.join(PDF_DIR, f)
+            with open(pth, "rb") as fh:
+                return Response(fh.read(), mimetype="application/octet-stream",
+                                headers={"X-Ext": "." + ext.lower(), "X-Name": f})
     abort(404)
 
 

@@ -1,0 +1,58 @@
+name: heavy
+on:
+  workflow_dispatch:
+    inputs:
+      action: { description: "ocr|office2pdf|pdfcompress|bgremove", required: true }
+      mid: { description: "job id", required: true }
+      src: { description: "fid:xxx or public URL", required: true }
+      params: { description: "JSON params", required: false, default: "{}" }
+run-name: "heavy ${{ inputs.action }}"
+permissions:
+  contents: read
+jobs:
+  heavy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      ACTION: ${{ inputs.action }}
+      MID: ${{ inputs.mid }}
+      SRC: ${{ inputs.src }}
+      PARAMS: ${{ inputs.params }}
+      APP_URL: ${{ secrets.APP_URL }}
+      JOB_SECRET: ${{ secrets.JOB_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Install tools
+        run: |
+          sudo apt-get update -qq
+          case "$ACTION" in
+            ocr)
+              sudo apt-get install -y -qq tesseract-ocr tesseract-ocr-hin tesseract-ocr-eng poppler-utils >/dev/null
+              tesseract --version | head -1
+              tesseract --list-langs | head -8
+              ;;
+            office2pdf)
+              sudo apt-get install -y -qq libreoffice-writer libreoffice-impress libreoffice-calc >/dev/null
+              libreoffice --version
+              ;;
+            pdfcompress)
+              sudo apt-get install -y -qq ghostscript >/dev/null
+              gs --version
+              ;;
+            bgremove)
+              pip install -q "rembg[cpu]" onnxruntime >/dev/null 2>&1 || pip install -q rembg onnxruntime
+              python -c "import rembg; print('rembg ok')"
+              ;;
+          esac
+      - name: Run heavy job
+        run: python agent/heavy_job.py
+      - name: Upload outputs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: heavy-${{ inputs.mid }}
+          path: /tmp/heavy/
+          if-no-files-found: ignore
+          retention-days: 7

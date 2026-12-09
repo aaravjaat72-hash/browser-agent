@@ -1,0 +1,131 @@
+"""Heavy file jobs for GitHub Actions: OCR, office->PDF, PDF compress, background removal.
+Source is an app upload (fid:) or a public URL. Results are posted back to the app.
+The log is public: print no secrets and no full source URLs."""
+import json, os, re, subprocess, sys, urllib.request
+
+APP = os.environ["APP_URL"].rstrip("/")
+SECRET = os.environ["JOB_SECRET"]
+ACTION = os.environ["ACTION"].strip().lower()
+MID = re.sub(r"[^0-9a-z-]", "", os.environ["MID"].lower())[:24]
+SRC = os.environ.get("SRC", "").strip()
+PARAMS = json.loads(os.environ.get("PARAMS") or "{}")
+UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"}
+WORK = "/tmp/heavy"
+
+
+def run(cmd, timeout=1800, check=True):
+    print("+", cmd[0], os.path.basename(str(cmd[-1])), flush=True)
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    if check and p.returncode != 0:
+        raise RuntimeError(cmd[0] + " failed: " + (p.stderr or "")[-300:])
+    return p
+
+
+def post_file(path, mid=None, name=None):
+    data = open(path, "rb").read()
+    if len(data) > 62914560:
+        raise ValueError("result too large for chat (%d bytes, cap 60MB)" % len(data))
+    h = dict(UA)
+    h["Authorization"] = "Bearer " + SECRET
+    h["X-Name"] = name or os.path.basename(path)
+    req = urllib.request.Request(APP + "/media/%s/file" % (mid or MID), data=data, headers=h, method="POST")
+    urllib.request.urlopen(req, timeout=300).read()
+    print("posted", h["X-Name"], len(data), "bytes", flush=True)
+
+
+def fetch_source():
+    os.makedirs(WORK, exist_ok=True)
+    if SRC.startswith("fid:"):
+        fid = re.sub(r"[^0-9a-z]", "", SRC[4:].lower())[:16]
+        req = urllib.request.Request(APP + "/filesrc/" + fid,
+                                     headers=dict(UA, **{"Authorization": "Bearer " + SECRET}))
+        with urllib.request.urlopen(req, timeout=300) as r:
+            ext = (r.headers.get("X-Ext") or ".bin").lower()
+            name = r.headers.get("X-Name") or (fid + ext)
+            data = r.read()
+        p = os.path.join(WORK, "src" + ext)
+        open(p, "wb").write(data)
+        print("fetched upload", len(data), "bytes", "as", name)
+        return p, name
+    if SRC.startswith("http"):
+        ext = os.path.splitext(SRC.split("?")[0])[1].lower() or ".bin"
+        p = os.path.join(WORK, "src" + ext[:8])
+        req = urllib.request.Request(SRC, headers=UA)
+        open(p, "wb").write(urllib.request.urlopen(req, timeout=300).read())
+        return p, os.path.basename(SRC.split("?")[0])[:60] or ("src" + ext)
+    raise ValueError("no source")
+
+
+def ocr(src):
+    lang = (PARAMS.get("lang") or "eng+hin").replace(" ", "")
+    if src.lower().endswith(".pdf"):
+        run(["pdftoppm", "-r", "200", "-png", "-f", "1", "-l", "12", src, os.path.join(WORK, "page")])
+        pages = sorted(f for f in os.listdir(WORK) if f.startswith("page") and f.endswith(".png"))
+        if not pages:
+            raise ValueError("PDF ke pages render nahi hue")
+        texts = []
+        for i, pg in enumerate(pages, 1):
+            base = os.path.join(WORK, "ocr%d" % i)
+            run(["tesseract", os.path.join(WORK, pg), base, "-l", lang, "--psm", "3"], check=False)
+            try:
+                texts.append("--- page %d ---\n" % i + open(base + ".txt").read().strip())
+            except Exception:
+                texts.append("--- page %d --- (text nahi mila)" % i)
+        return "\n\n".join(texts)
+    base = os.path.join(WORK, "ocr")
+    run(["tesseract", src, base, "-l", lang, "--psm", "3"])
+    return open(base + ".txt").read().strip()
+
+
+def main():
+    src, name = fetch_source()
+    stem = os.path.splitext(os.path.basename(src))[0]
+
+    if ACTION == "ocr":
+        txt = ocr(src).strip()
+        if not txt:
+            raise ValueError("is file me koi readable text nahi mila")
+        out = os.path.join(WORK, "ocr.txt")
+        open(out, "w").write(txt[:40000])
+        post_file(out, MID + "-txt", name="ocr.txt")
+        print("OCR chars:", len(txt))
+
+    elif ACTION == "office2pdf":
+        run(["libreoffice", "--headless", "--norestore", "--convert-to", "pdf", "--outdir", WORK, src], timeout=600)
+        outs = [f for f in os.listdir(WORK) if f.lower().endswith(".pdf") and f != "src.pdf"]
+        if not outs:
+            raise ValueError("PDF convert nahi hua")
+        post_file(os.path.join(WORK, outs[0]), name=os.path.splitext(name)[0] + ".pdf")
+
+    elif ACTION == "pdfcompress":
+        out = os.path.join(WORK, "small.pdf")
+        run(["gs", "-sDEVICE=pdfwrite", "-dCompatibilityLevel=1.5", "-dPDFSETTINGS=/ebook",
+             "-dNOPAUSE", "-dQUIET", "-dBATCH", "-sOutputFile=" + out, src], timeout=900)
+        a, b = os.path.getsize(src), os.path.getsize(out)
+        print("pdf size %d -> %d bytes" % (a, b))
+        if b >= a:
+            raise ValueError("PDF pehle se hi chhota hai (%d bytes) - compress se fayda nahi hua" % a)
+        post_file(out, name=os.path.splitext(name)[0] + "-small.pdf")
+
+    elif ACTION == "bgremove":
+        out = os.path.join(WORK, "nobg.png")
+        run(["rembg", "i", src, out], timeout=1200)
+        post_file(out, name=os.path.splitext(name)[0] + "-nobg.png")
+
+    else:
+        raise ValueError("unknown action: " + ACTION)
+    print("HEAVY JOB DONE", ACTION)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as e:
+        print("HEAVY JOB FAILED:", str(e)[:300])
+        try:
+            req = urllib.request.Request(APP + "/media/%s/failed" % MID, data=str(e)[:300].encode(),
+                                         headers=dict(UA, **{"Authorization": "Bearer " + SECRET}), method="POST")
+            urllib.request.urlopen(req, timeout=60).read()
+        except Exception:
+            pass
+        sys.exit(1)
