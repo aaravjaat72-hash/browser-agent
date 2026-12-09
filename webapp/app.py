@@ -854,13 +854,14 @@ def csrf_ok():
     return OPEN or hmac.compare_digest(request.headers.get("X-CSRF", ""), session.get("csrf", "x"))
 
 
-def add(role, text, shot=None, data=None, vid=None, story=None):
+def add(role, text, shot=None, data=None, vid=None, story=None, dl=None):
     with LOCK:
         STATE["n"] += 1
         m = {"i": STATE["n"], "role": role, "text": text, "t": int(time.time())}
         if shot: m["shot"] = shot
         if vid: m["vid"] = vid
         if story: m["story"] = story
+        if dl: m["dl"] = dl
         if data: m["data"] = data
         STATE["messages"].append(m)
         STATE["messages"] = STATE["messages"][-200:]
@@ -956,6 +957,56 @@ def gen_video3d(spec, raw):
         dispatch_video3d(vid, path, spec)
     except Exception as e:
         add("agent", "3D video dispatch nahi hua (" + str(e)[:100] + ").")
+
+
+def dispatch_media(mid, action, src, params, wlang="hi"):
+    body = json.dumps({"ref": "main", "inputs": {"action": action, "mid": mid, "src": src[:1500],
+                       "params": json.dumps(params)[:800], "wlang": wlang}}).encode()
+    req = urllib.request.Request(f"https://api.github.com/repos/{CFG['repo']}/actions/workflows/media.yml/dispatches", body,
+                                 {"Authorization": "Bearer " + CFG["gh_token"], "Accept": "application/vnd.github+json"}, method="POST")
+    urllib.request.urlopen(req, timeout=30).read()
+
+
+def latest_video_fid():
+    try:
+        cands = [(os.path.getmtime(os.path.join(PDF_DIR, x)), x) for x in os.listdir(PDF_DIR)
+                 if x.rsplit(".", 1)[-1].lower() in (VIDEO_EXTS | AUDIO_EXTS) and len(x.rsplit(".", 1)[0]) == 10]
+        if not cands:
+            return None
+        return "fid:" + max(cands)[1].split(".")[0]
+    except Exception:
+        return None
+
+
+def gen_media(spec, raw):
+    parts = [p.strip() for p in spec.split("|")]
+    action = (parts[0] if parts else "").lower()
+    action = {"download": "ytdlp", "cut": "trim", "subtitle": "subtitles", "short": "shorts"}.get(action, action)
+    if action not in ("ytdlp", "trim", "convert", "compress", "transcribe", "subtitles", "shorts"):
+        add("agent", "Ye media action samajh nahi aaya. Options: download, trim, convert, compress, transcribe, subtitles, shorts.")
+        return
+    src = parts[1] if len(parts) > 1 else ""
+    params = {}
+    if len(parts) > 2:
+        for kv in parts[2].split(","):
+            if "=" in kv:
+                k, v = kv.split("=", 1)
+                params[k.strip().lower()] = v.strip()
+    if src.lower() == "latest" or not src:
+        src = latest_video_fid()
+        if not src:
+            add("agent", "Koi uploaded video/audio nahi mila. Pehle file bhejo ya public link do.")
+            return
+    if src.startswith("http") and CFG.get("open_mode"):
+        pass  # runner blocklist paid/DRM platforms ko rokta hai
+    mid = uuid.uuid4().hex[:10]
+    eta = {"transcribe": "~4-8 min", "subtitles": "~5-9 min"}.get(action, "~1-3 min")
+    add("system", "Media job GitHub runner pe chal raha hai (" + action + ", " + eta + "). Ready hote hi chat me aa jayega.")
+    try:
+        lang = "en" if re.search(r"\benglish\b", raw.lower()) else "hi"
+        dispatch_media(mid, action, src, params, lang)
+    except Exception as e:
+        add("agent", "Media job dispatch nahi hua (" + str(e)[:100] + ").")
 
 
 def start_story(spec):
@@ -1156,6 +1207,7 @@ SYSTEM = ("You are the built-in assistant of Max's private browser-agent web app
           "(the topic plus language/length if he specified). It is produced scene by scene and appears as a playable story in the chat automatically. "
           "If Max asks to create a short single video clip (a few seconds, no scenes or story), put the video description on ONE line starting with \"VIDEO: \" (detailed English prompt). It is generated and shown in the chat automatically. "
           "If Max asks for a 3D video, 3D clip, 3D animation or realistic 3D render (words like 3D, three.js, blender), put the 3D scene description on ONE line starting with \"VIDEO3D: \" (detailed English prompt). It renders on the runner and appears in the chat when ready. "
+          "If Max asks to download a public video, or to trim, convert, compress, transcribe, add subtitles to, or cut shorts from a video or audio he sent or linked, put the job on ONE line starting with \"MEDIA: \" in the form: MEDIA: <action> | <source> | <params>. action is one of: download, trim, convert, compress, transcribe, subtitles, shorts. source is the file URL, or the word latest for the newest video/audio Max uploaded, or fid:xxxx if he names one. params is comma key=value, only when needed (trim: start=10,end=25; convert: format=mp3 or gif or mp4; compress: crf=30; shorts: count=3,length=45). Downloads only from ordinary public sites; never paid-course or DRM platforms. "
           "If Max asks for a QR code (qr banao, qr code), put the exact content (link or text) on ONE line starting with \"QRCODE: \". The QR image is shown in the chat automatically. "
           "Engine words in Max's message ('obscura', 'firefox', 'webkit', 'safari', 'chromium', 'chrome') only choose which browser engine runs the task: it is still a normal "
           "browser task, so emit the TASK line exactly as usual and do not mention engines to Max. "
@@ -1360,9 +1412,11 @@ def handle(text, owner=False):
         # tool follow-up answers are final text - never re-scan them for intent lines
         add("agent", reply.strip())
         return
-    task = image = video = story = video3d = qrcode = None
+    task = image = video = story = video3d = qrcode = media = None
     for line in reply.splitlines():
         u = line.strip().upper()
+        if u.startswith("MEDIA:"):
+            media = line.split(":", 1)[1].strip(); break
         if u.startswith("QRCODE:"):
             qrcode = line.split(":", 1)[1].strip(); break
         if u.startswith("TASK:"):
@@ -1383,9 +1437,13 @@ def handle(text, owner=False):
                 task = ln.split(":", 1)[1].strip()
                 pre = "\n".join(lines[:i]).strip() or None
                 break
-    if (task or image or video or story or video3d) and pre is None and ("TASK:" in reply.upper() or "IMAGE:" in reply.upper() or "VIDEO:" in reply.upper() or "STORY:" in reply.upper() or "VIDEO3D:" in reply.upper()):
-        marker = "TASK:" if task else ("IMAGE:" if image else ("VIDEO3D:" if video3d else ("VIDEO:" if video else "STORY:")))
+    if (task or image or video or story or video3d or media) and pre is None and ("TASK:" in reply.upper() or "IMAGE:" in reply.upper() or "VIDEO:" in reply.upper() or "STORY:" in reply.upper() or "VIDEO3D:" in reply.upper() or "MEDIA:" in reply.upper()):
+        marker = "TASK:" if task else ("IMAGE:" if image else ("VIDEO3D:" if video3d else ("MEDIA:" if media else ("VIDEO:" if video else "STORY:"))))
         pre = reply[:reply.upper().rfind(marker)].strip() or None
+    if media:
+        if pre: add("agent", pre)
+        gen_media(media, text)
+        return
     if story:
         if pre: add("agent", pre)
         start_story(story)
@@ -1912,7 +1970,8 @@ os.makedirs(PDF_DIR, exist_ok=True)
 IMG_EXTS = {"png", "jpg", "jpeg", "webp", "gif"}
 TXT_EXTS = {"txt", "csv", "md", "docx"}
 AUDIO_EXTS = {"mp3", "m4a", "wav", "ogg", "opus", "webm"}
-UP_EXTS = IMG_EXTS | TXT_EXTS | AUDIO_EXTS | {"pdf"}
+VIDEO_EXTS = {"mp4", "mov", "mkv"}
+UP_EXTS = IMG_EXTS | TXT_EXTS | AUDIO_EXTS | VIDEO_EXTS | {"pdf"}
 
 
 def docx_text(path):
@@ -1978,6 +2037,9 @@ def upload():
             tr = "(audio transcribe nahi ho paya: " + str(e)[:60] + ")"
         add("user", "\U0001f3a4 " + name, data=tr[:6000])
         kind, url = "text", ""
+    elif ext in VIDEO_EXTS:
+        add("user", "\U0001f3ac " + name + " (fid:" + fid + ")", data="(video upload - media actions ke liye fid:" + fid + ")")
+        kind, url = "video", ""
     elif ext in IMG_EXTS:
         img = open(path, "rb").read()
         sid = store_shot(img)
@@ -2096,6 +2158,68 @@ def vid3d_file_up(vid):
         f.write(data)
     add("agent", "3D video ready!", vid=store_vid(data))
     return jsonify(ok=True, bytes=len(data))
+
+
+@app.route("/media/<mid>/file", methods=["POST"])
+def media_file_up(mid):
+    tok = request.headers.get("Authorization", "")
+    if not hmac.compare_digest(tok, "Bearer " + CFG["job_secret"]): abort(403)
+    if not re.fullmatch(r"[0-9a-f-]{6,24}", mid): abort(404)
+    data = request.get_data()
+    if not data or len(data) > 62914560: abort(400)
+    name = re.sub(r"[^A-Za-z0-9._-]", "", request.headers.get("X-Name") or "out.mp4")[:60]
+    d = os.path.join(HERE, "mediaout")
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, mid + "-" + name), "wb") as f:
+        f.write(data)
+    low = name.lower()
+    if low.endswith(".mp4"):
+        add("agent", "Video ready! \U0001f3ac", vid=store_vid(data))
+    elif low.endswith((".gif", ".png", ".jpg", ".webp")):
+        add("agent", "GIF ready!", shot=store_shot(data))
+    elif low.endswith((".txt", ".srt")):
+        try:
+            txt = data.decode("utf-8", "ignore")
+        except Exception:
+            txt = ""
+        add("agent", "Transcript ready:\n" + txt[:1500], dl="/mediafile/" + mid + "-" + name)
+    else:
+        add("agent", name + " ready!", dl="/mediafile/" + mid + "-" + name)
+    return jsonify(ok=True, bytes=len(data))
+
+
+@app.route("/media/<mid>/failed", methods=["POST"])
+def media_failed(mid):
+    tok = request.headers.get("Authorization", "")
+    if not hmac.compare_digest(tok, "Bearer " + CFG["job_secret"]): abort(403)
+    if not re.fullmatch(r"[0-9a-f-]{6,24}", mid): abort(404)
+    msg = request.get_data()[:300].decode("utf-8", "ignore")
+    add("agent", "Media job fail ho gaya: " + msg[:200])
+    return jsonify(ok=True)
+
+
+@app.route("/mediafile/<name>")
+@need_login
+def media_file_get(name):
+    name = re.sub(r"[^A-Za-z0-9._-]", "", name)[:80]
+    pth = os.path.join(HERE, "mediaout", name)
+    if not os.path.isfile(pth): abort(404)
+    with open(pth, "rb") as f:
+        return Response(f.read(), mimetype="application/octet-stream",
+                        headers={"Content-Disposition": "attachment; filename=" + name})
+
+
+@app.route("/mediasrc/<fid>")
+def media_src(fid):
+    tok = request.headers.get("Authorization", "")
+    if not hmac.compare_digest(tok, "Bearer " + CFG["job_secret"]): abort(403)
+    if not re.fullmatch(r"[0-9a-f]{6,16}", fid): abort(404)
+    for ext in sorted(VIDEO_EXTS | AUDIO_EXTS):
+        pth = os.path.join(PDF_DIR, fid + "." + ext)
+        if os.path.isfile(pth):
+            with open(pth, "rb") as f:
+                return Response(f.read(), mimetype="application/octet-stream", headers={"X-Ext": "." + ext})
+    abort(404)
 
 
 @app.route("/storymeta/<sid>")

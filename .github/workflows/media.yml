@@ -1,0 +1,45 @@
+name: media
+on:
+  workflow_dispatch:
+    inputs:
+      action: { description: "ytdlp|trim|convert|compress|transcribe|subtitles|shorts", required: true }
+      mid: { description: "media job id", required: true }
+      src: { description: "fid:xxx or public URL", required: true }
+      params: { description: "JSON params", required: false, default: "{}" }
+      wlang: { description: "whisper language", required: false, default: "hi" }
+run-name: "media ${{ inputs.action }}"
+permissions:
+  contents: read
+jobs:
+  media:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      ACTION: ${{ inputs.action }}
+      MID: ${{ inputs.mid }}
+      SRC: ${{ inputs.src }}
+      PARAMS: ${{ inputs.params }}
+      WLANG: ${{ inputs.wlang }}
+      APP_URL: ${{ secrets.APP_URL }}
+      JOB_SECRET: ${{ secrets.JOB_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Install tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-noto-core >/dev/null
+          pip install -q yt-dlp
+          if [ "$ACTION" = "transcribe" ] || [ "$ACTION" = "subtitles" ]; then
+            pip install -q openai-whisper
+          fi
+      - name: Run media job
+        run: python agent/media_job.py
+      - name: Upload outputs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: media-${{ inputs.mid }}
+          path: /tmp/media/
+          if-no-files-found: ignore
