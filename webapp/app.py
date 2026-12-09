@@ -1513,7 +1513,12 @@ def gen_heavy(spec, raw):
                 k, v = kv.split("=", 1)
                 params[k.strip().lower()] = v.strip()
     if action == "explainervideo":
-        target = (parts[1] if len(parts) > 1 else "").strip() or "."
+        target = (parts[1] if len(parts) > 1 else "").strip()
+        _owner = (CFG.get("repo") or "").split("/")[0]
+        if not target or target == ".":
+            target = CFG.get("repo") or "."
+        elif "/" not in target and not target.startswith("http") and _owner:
+            target = _owner + "/" + target
         params = {}
         if len(parts) > 2:
             for kv in parts[2].split(","):
