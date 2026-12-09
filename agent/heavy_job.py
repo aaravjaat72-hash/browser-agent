@@ -121,18 +121,22 @@ def explainer_job():
     run(["npx", "playwright", "install", "--with-deps", "chromium"], timeout=1200, cwd=root)
     outdir = os.path.join(WORK, "out")
     os.makedirs(outdir, exist_ok=True)
+    started = time.time() - 5
     cmd = ["node", "bin/cli.mjs", target, "--style", style, "--aspect", aspect, "--out", outdir]
     p = run(cmd, timeout=2400, check=False, cwd=root)
     print((p.stdout or "")[-1500:], flush=True)
     print((p.stderr or "")[-800:], flush=True)
+    # only files this run created: the repo ships its own trailer mp4s, never post those as ours
     mp4s = []
-    for base, _, files in os.walk(WORK):
+    for base, dirs, files in os.walk(WORK):
+        dirs[:] = [d for d in dirs if d not in ("node_modules", "docs", "assets", ".git")]
         for f in files:
             if f.lower().endswith(".mp4"):
                 fp = os.path.join(base, f)
-                mp4s.append((os.path.getsize(fp), fp))
+                if os.path.getmtime(fp) >= started:
+                    mp4s.append((os.path.getsize(fp), fp))
     if not mp4s:
-        raise RuntimeError("koi mp4 nahi bana: " + ((p.stderr or p.stdout or "")[-400:]))
+        raise RuntimeError("render fail (exit %s): %s" % (p.returncode, ((p.stderr or p.stdout or "")[-500:])))
     size, path = max(mp4s)
     print("video", os.path.basename(path), size, "bytes", flush=True)
     post_file(path, name="explainer.mp4")
