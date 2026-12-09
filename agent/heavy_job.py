@@ -114,7 +114,17 @@ def main():
     elif ACTION == "bgremove":
         out = os.path.join(WORK, "nobg.png")
         os.environ.setdefault("U2NET_HOME", os.path.join(WORK, "u2net"))
-        run(["rembg", "i", src, out], timeout=1200)
+        # the rembg CLI changes shape between versions; the Python API is stable
+        try:
+            from rembg import remove, new_session
+            from PIL import Image
+            sess = new_session("u2net")
+            res = remove(Image.open(src).convert("RGBA"), session=sess)
+            res.save(out)
+        except Exception:
+            import traceback
+            print("BGREMOVE TRACE:", traceback.format_exc()[-1200:], flush=True)
+            raise
         post_file(out, name=os.path.splitext(name)[0] + "-nobg.png")
 
     else:
