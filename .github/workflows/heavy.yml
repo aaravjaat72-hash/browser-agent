@@ -53,8 +53,9 @@ jobs:
               node --version
               sudo apt-get install -y -qq ffmpeg >/dev/null
               ffmpeg -version | head -1
-              pip install -q numpy
-              python -c "import numpy; print('numpy', numpy.__version__)"
+              sudo apt-get install -y -qq libsndfile1 >/dev/null
+              pip install -q numpy pillow scipy soundfile
+              python -c "import numpy, PIL, scipy, soundfile; print('py media deps ok', numpy.__version__, PIL.__version__)"
               ;;
             sfx)
               pip install -q "earshot @ git+https://github.com/Leonxlnx/earshot"
