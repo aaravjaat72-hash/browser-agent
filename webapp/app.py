@@ -716,6 +716,14 @@ def units_tool(inp):
     return "Ye units samajh nahi aaye (%s -> %s). Length, weight, volume, area, speed, data, time, temperature chalta hai." % (u1.strip(), u2.strip())
 
 
+def _add_months(d, n):
+    import calendar, datetime as dtmod
+    m = d.month - 1 + n
+    y = d.year + m // 12
+    m = m % 12 + 1
+    return dtmod.date(y, m, min(d.day, calendar.monthrange(y, m)[1]))
+
+
 def dates_tool(inp):
     import datetime as dtmod
     s = (inp or "").strip().lower()
@@ -744,15 +752,13 @@ def dates_tool(inp):
     if "age" in s and ds:
         d0 = ds[0]
         y = today.year - d0.year - ((today.month, today.day) < (d0.month, d0.day))
-        mth = (today.month - d0.month) % 12
-        if today.day < d0.day:
-            mth = (mth - 1) % 12
-        try:
-            anchor = d0.replace(year=d0.year + y) if not (d0.month == 2 and d0.day == 29) else d0.replace(year=d0.year + y, day=28)
-        except ValueError:
-            anchor = d0
+        anchor = _add_months(d0, y * 12)
+        mth = (today.year - anchor.year) * 12 + (today.month - anchor.month)
+        if today.day < anchor.day:
+            mth -= 1
+        anchor = _add_months(anchor, mth)
         dd = (today - anchor).days
-        return "Age on %s: %d years, %d months, %d days" % (today.isoformat(), y, mth, max(0, dd))
+        return "Age on %s (%s): %d years, %d months, %d days" % (today.isoformat(), today.strftime("%A"), y, mth, dd)
     if len(ds) >= 2:
         d1, d2 = ds[0], ds[1]
         n = (d2 - d1).days
@@ -775,8 +781,9 @@ def dates_tool(inp):
             else:
                 d2 = d1 + dtmod.timedelta(days=round(n * 365.25))
             return "%s %+d %s = %s (%s)" % (d1.isoformat(), n, unit, d2.isoformat(), d2.strftime("%A"))
-        return "%s = %s, week ka %s. Aaj se %d din baad/pehle." % (
-            d1.isoformat(), d1.strftime("%d %B %Y"), d1.strftime("%A"), (d1 - today).days)
+        delta = (d1 - today).days
+        rel = "aaj se %d din baad" % delta if delta >= 0 else "aaj se %d din pehle" % -delta
+        return "%s = %s, weekday %s (%s)" % (d1.isoformat(), d1.strftime("%d %B %Y"), d1.strftime("%A"), rel)
     return "Date nahi mili. Jaise: 2026-01-07 to 2026-12-25"
 
 
@@ -802,14 +809,40 @@ def dns_tool(inp):
     return "\n".join(out)
 
 
+_RDAP_CACHE = {}
+
+
+def _rdap_base(tld):
+    if not _RDAP_CACHE:
+        try:
+            boot = _json_get("https://data.iana.org/rdap/dns.json", timeout=20)
+            for svc in boot.get("services") or []:
+                for t in svc[0]:
+                    for u in svc[1]:
+                        if u.startswith("https"):
+                            _RDAP_CACHE.setdefault(t, u.rstrip("/"))
+                            break
+        except Exception:
+            pass
+    return _RDAP_CACHE.get(tld, "")
+
+
 def rdap_tool(inp):
     dom = re.sub(r"^https?://", "", (inp or "").strip().split(" ")[0].lower()).split("/")[0]
     if not dom or "." not in dom:
         return "Domain chahiye. Jaise: example.com"
-    try:
-        d = _json_get("https://rdap.org/domain/" + urllib.parse.quote(dom), timeout=25)
-    except Exception as e:
-        return "Domain info nahi mili (%s): %s" % (dom, str(e)[:80])
+    tld = dom.rsplit(".", 1)[1]
+    d = None
+    base = _rdap_base(tld)
+    for url in ([base + "/domain/" + urllib.parse.quote(dom)] if base else []) + \
+               ["https://rdap.org/domain/" + urllib.parse.quote(dom)]:
+        try:
+            d = _json_get(url, {"Accept": "application/rdap+json"}, timeout=25)
+            break
+        except Exception as e:
+            last = str(e)[:80]
+    if not d:
+        return "Domain info nahi mili (%s): %s" % (dom, locals().get("last", "no rdap server"))
     import datetime as dtmod
     out = [dom]
     for e in d.get("events") or []:
