@@ -26,8 +26,13 @@ jobs:
         if: inputs.path == 'blender'
         env:
           SECONDS: ${{ inputs.seconds }}
+        env:
+          SAMPLES: "8"
+          RESX: "960"
+          RESY: "540"
         run: |
           start=$(date +%s)
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null
           mkdir -p /tmp/frames
           ok=0
           if command -v xvfb-run >/dev/null; then

@@ -15,13 +15,13 @@ ENGINE = os.environ.get("ENGINE", "CYCLES")
 bpy.ops.wm.read_factory_settings(use_empty=True)
 sc = bpy.context.scene
 sc.render.engine = ENGINE
-sc.render.resolution_x, sc.render.resolution_y = 1280, 720
+sc.render.resolution_x, sc.render.resolution_y = int(os.environ.get("RESX", "1280")), int(os.environ.get("RESY", "720"))
 sc.render.fps = FPS
 sc.frame_start, sc.frame_end = 1, FRAMES
 sc.render.filepath = os.path.join(OUT, "f")
 sc.render.image_settings.file_format = "PNG"
 if ENGINE == "CYCLES":
-    sc.cycles.samples = 16
+    sc.cycles.samples = int(os.environ.get("SAMPLES", "16"))
     sc.cycles.use_denoising = True
     sc.cycles.device = "CPU"
 os.makedirs(OUT, exist_ok=True)
