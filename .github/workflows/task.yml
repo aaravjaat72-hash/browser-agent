@@ -19,6 +19,9 @@ jobs:
         with: { python-version: "3.12", cache: pip }
       - run: pip install playwright && python -m playwright install --with-deps ${{ inputs.engine || 'chromium' }}
         if: inputs.engine != 'obscura' && inputs.engine != 'browseruse'
+      - name: Install chromium for DevTools inspection
+        if: startsWith(inputs.task, 'DEVTOOLS')
+        run: pip install playwright && python -m playwright install --with-deps chromium
       - name: Install browser-use
         if: inputs.engine == 'browseruse'
         run: pip install browser-use playwright && python -m playwright install --with-deps chromium

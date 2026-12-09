@@ -369,7 +369,16 @@ def main():
         return
     post("status", "DevTools: " + action + " on " + urllib.parse.urlsplit(url).netloc)
     with sync_playwright() as p:
-        b = p.chromium.launch(args=["--no-sandbox"])
+        b = None
+        for eng in (p.chromium, p.firefox, p.webkit):
+            try:
+                b = eng.launch(args=["--no-sandbox"]) if eng is p.chromium else eng.launch()
+                break
+            except Exception:
+                b = None
+        if b is None:
+            post("answer", "Browser start nahi hua (chromium install missing).")
+            return
         ctx = b.new_context(viewport={"width": 1366, "height": 900},
                             user_agent=UA["User-Agent"])
         page = ctx.new_page()
