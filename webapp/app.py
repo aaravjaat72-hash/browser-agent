@@ -2590,7 +2590,7 @@ def vid3d_file_up(vid):
 def media_file_up(mid):
     tok = request.headers.get("Authorization", "")
     if not hmac.compare_digest(tok, "Bearer " + CFG["job_secret"]): abort(403)
-    if not re.fullmatch(r"[0-9a-f-]{6,24}", mid): abort(404)
+    if not re.fullmatch(r"[0-9a-z-]{6,30}", mid): abort(404)
     data = request.get_data()
     if not data or len(data) > 62914560: abort(400)
     name = re.sub(r"[^A-Za-z0-9._-]", "", request.headers.get("X-Name") or "out.mp4")[:60]
@@ -2618,7 +2618,7 @@ def media_file_up(mid):
 def media_failed(mid):
     tok = request.headers.get("Authorization", "")
     if not hmac.compare_digest(tok, "Bearer " + CFG["job_secret"]): abort(403)
-    if not re.fullmatch(r"[0-9a-f-]{6,24}", mid): abort(404)
+    if not re.fullmatch(r"[0-9a-z-]{6,30}", mid): abort(404)
     msg = request.get_data()[:300].decode("utf-8", "ignore")
     add("agent", "Media job fail ho gaya: " + msg[:200])
     return jsonify(ok=True)
