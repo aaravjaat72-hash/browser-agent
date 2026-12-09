@@ -1520,7 +1520,7 @@ def gen_heavy(spec, raw):
         params = {}
         if len(parts) > 1:
             last = None
-            for kv in parts[1].replace(" ; ", ",").split(","):
+            for kv in ",".join(parts[1:]).replace(" ; ", ",").split(","):
                 kv = kv.strip()
                 if not kv:
                     continue
