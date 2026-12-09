@@ -233,6 +233,35 @@ def filmassemble_job():
               ", crossfade " + str(PARAMS.get("xfade") or 0) + "s, music ducked under narration.")
 
 
+def model3d_job():
+    """Prompt-to-3D: build a model from a Sculta-Pipe script with the npm CLI (sculta-3d, GPL-3.0-or-later, not vendored)."""
+    pipe = str(PARAMS.get("pipe") or "").strip()
+    if not pipe:
+        raise ValueError("pipe script chahiye")
+    os.makedirs(WORK, exist_ok=True)
+    script = os.path.join(WORK, "model.pipe")
+    open(script, "w").write(pipe[:8000] + "\n")
+    view = str(PARAMS.get("view") or "iso").lower()
+    if view not in ("quad", "front", "back", "right", "left", "top", "iso"):
+        view = "iso"
+    glb = os.path.join(WORK, "model.glb")
+    png = os.path.join(WORK, "model.png")
+    svg = os.path.join(WORK, "model.svg")
+    cmd = ["npx", "-y", "sculta-3d@0.4.6", "eval", "--strict", "--scene", "--view", view, "--size", "900",
+           "--out", glb, "--render", png, "--draw", svg, "--critique", script]
+    p = run(cmd, timeout=900, check=False)
+    print((p.stdout or "")[-1500:], flush=True)
+    print((p.stderr or "")[-800:], flush=True)
+    if p.returncode != 0 or not os.path.exists(glb):
+        raise RuntimeError("sculta fail (exit %s): %s" % (p.returncode, ((p.stderr or p.stdout or "")[-400:])))
+    print("glb", os.path.getsize(glb), "bytes", flush=True)
+    post_file(png, name="model-preview.png")
+    post_file(glb, name="model.glb")
+    if os.path.exists(svg):
+        post_file(svg, name="model-blueprint.svg")
+    post_note("3D model ready: GLB (Blender/Unity me khulega), preview PNG, aur blueprint SVG. Sculta code se bana, koi GPU nahi.")
+
+
 def post_note(text):
     h = dict(UA)
     h["Authorization"] = "Bearer " + SECRET
@@ -257,6 +286,9 @@ def main():
         return
     if ACTION == "filmassemble":
         filmassemble_job()
+        return
+    if ACTION == "model3d":
+        model3d_job()
         return
     src, name = fetch_source()
     stem = os.path.splitext(os.path.basename(src))[0]

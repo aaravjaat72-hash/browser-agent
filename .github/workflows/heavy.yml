@@ -2,7 +2,7 @@ name: heavy
 on:
   workflow_dispatch:
     inputs:
-      action: { description: "ocr|office2pdf|pdfcompress|bgremove|sfx|explainervideo|videobreakdown|filmassemble", required: true }
+      action: { description: "ocr|office2pdf|pdfcompress|bgremove|sfx|explainervideo|videobreakdown|filmassemble|model3d", required: true }
       mid: { description: "job id", required: true }
       src: { description: "fid:xxx or public URL", required: true }
       params: { description: "JSON params", required: false, default: "{}" }
@@ -56,6 +56,11 @@ jobs:
               sudo apt-get install -y -qq libsndfile1 >/dev/null
               pip install -q numpy pillow scipy soundfile
               python -c "import numpy, PIL, scipy, soundfile; print('py media deps ok', numpy.__version__, PIL.__version__)"
+              ;;
+            model3d)
+              node --version || (curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash - >/dev/null 2>&1 && sudo apt-get install -y -qq nodejs >/dev/null)
+              node --version
+              npm --version
               ;;
             filmassemble)
               sudo apt-get install -y -qq ffmpeg >/dev/null
