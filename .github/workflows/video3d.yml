@@ -4,6 +4,8 @@ on:
     inputs:
       path: { description: "blender or hyperframes", required: true }
       seconds: { description: "video length", required: false, default: "5" }
+      prompt: { description: "what to render", required: false, default: "" }
+      vid: { description: "chat video id to post the mp4 back to", required: false, default: "" }
 run-name: "3d ${{ inputs.path }}"
 permissions:
   contents: read
@@ -11,8 +13,17 @@ jobs:
   render:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      SECONDS: ${{ inputs.seconds }}
+      VIDEO_PROMPT: ${{ inputs.prompt }}
+      VID: ${{ inputs.vid }}
+      APP_URL: ${{ secrets.APP_URL }}
+      JOB_SECRET: ${{ secrets.JOB_SECRET }}
+      NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
       - name: Blender install
         if: inputs.path == 'blender'
         run: |
@@ -25,7 +36,6 @@ jobs:
       - name: Blender render (Eevee via xvfb, Cycles fallback)
         if: inputs.path == 'blender'
         env:
-          SECONDS: ${{ inputs.seconds }}
           SAMPLES: "8"
           RESX: "960"
           RESY: "540"
@@ -33,13 +43,19 @@ jobs:
           start=$(date +%s)
           sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null
           mkdir -p /tmp/frames
+          if [ -n "$VIDEO_PROMPT" ]; then
+            python3 agent/gen_scene.py
+          else
+            cp agent/blender_scene.py /tmp/scene.py
+          fi
+          # generated scenes run with no secrets in their environment (env -i)
           ok=0
           if command -v xvfb-run >/dev/null; then
-            ENGINE=BLENDER_EEVEE_NEXT timeout 900 xvfb-run -a ./blender/blender -b --python agent/blender_scene.py && ok=1 || echo "eevee failed, falling back to cycles"
+            timeout 900 xvfb-run -a env -i HOME=/tmp PATH=/usr/local/bin:/usr/bin:/bin ENGINE=BLENDER_EEVEE_NEXT SECONDS="$SECONDS" SAMPLES="$SAMPLES" RESX="$RESX" RESY="$RESY" OUT_DIR=/tmp/frames ./blender/blender -b --python /tmp/scene.py && ok=1 || echo "eevee failed, falling back to cycles"
           fi
           if [ "$ok" = 0 ]; then
             rm -f /tmp/frames/*
-            ENGINE=CYCLES ./blender/blender -b --python agent/blender_scene.py
+            env -i HOME=/tmp PATH=/usr/local/bin:/usr/bin:/bin ENGINE=CYCLES SECONDS="$SECONDS" SAMPLES="$SAMPLES" RESX="$RESX" RESY="$RESY" OUT_DIR=/tmp/frames ./blender/blender -b --python /tmp/scene.py
           fi
           ls /tmp/frames | head -2
           ffmpeg -y -framerate 24 -i /tmp/frames/f%04d.png -c:v libx264 -pix_fmt yuv420p -crf 20 /tmp/blender-sample.mp4
@@ -49,8 +65,6 @@ jobs:
         with: { node-version: "22" }
       - name: HyperFrames render (three.js composition)
         if: inputs.path == 'hyperframes'
-        env:
-          SECONDS: ${{ inputs.seconds }}
         run: |
           set -e
           start=$(date +%s)
@@ -58,15 +72,26 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg >/dev/null
           ffprobe -version | head -1
           mkdir -p /tmp/hf/assets
-          cp agent/hf_sample/index.html /tmp/hf/index.html
           curl -sL -o /tmp/hf/assets/gsap.min.js https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/gsap.min.js
           curl -sL -o /tmp/hf/assets/three.min.js https://cdn.jsdelivr.net/npm/three@0.149.0/build/three.min.js
+          if [ -n "$VIDEO_PROMPT" ]; then
+            python3 agent/gen_compose.py
+          else
+            cp agent/hf_sample/index.html /tmp/hf/index.html
+          fi
           cd /tmp/hf
           npx --yes hyperframes render --json 2>&1 | tail -20
-          ls -la /tmp/hf
           find /tmp/hf -name "*.mp4" -exec cp {} /tmp/hyperframes-sample.mp4 \;
           test -f /tmp/hyperframes-sample.mp4
           echo "render wall seconds: $(( $(date +%s) - start ))"
+      - name: Post MP4 back to chat
+        if: inputs.vid != ''
+        run: |
+          f=/tmp/${{ inputs.path }}-sample.mp4
+          curl -s --max-time 120 -X POST "$APP_URL/vid3d/$VID/file" \
+            -H "Authorization: Bearer $JOB_SECRET" -H "Content-Type: application/octet-stream" \
+            -H "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36" \
+            --data-binary "@$f"
       - name: Upload sample
         uses: actions/upload-artifact@v4
         with:

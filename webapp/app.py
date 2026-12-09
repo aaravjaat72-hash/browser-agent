@@ -789,6 +789,24 @@ def dispatch_story(job_id, sid, st):
     urllib.request.urlopen(req, timeout=30).read()
 
 
+def dispatch_video3d(vid, path, prompt, seconds="5"):
+    body = json.dumps({"ref": "main", "inputs": {"path": path, "seconds": seconds, "prompt": prompt[:2000], "vid": vid}}).encode()
+    req = urllib.request.Request(f"https://api.github.com/repos/{CFG['repo']}/actions/workflows/video3d.yml/dispatches", body,
+                                 {"Authorization": "Bearer " + CFG["gh_token"], "Accept": "application/vnd.github+json"}, method="POST")
+    urllib.request.urlopen(req, timeout=30).read()
+
+
+def gen_video3d(spec, raw):
+    path = "blender" if "blender" in raw.lower() else "hyperframes"
+    vid = uuid.uuid4().hex[:10]
+    eta = "~10-12 min (Blender, realistic 540p)" if path == "blender" else "~1-2 min (three.js)"
+    add("system", "3D video GitHub runner pe render ho raha hai (" + eta + "). Ready hote hi yahan aa jayega.")
+    try:
+        dispatch_video3d(vid, path, spec)
+    except Exception as e:
+        add("agent", "3D video dispatch nahi hua (" + str(e)[:100] + ").")
+
+
 def start_story(spec):
     add("system", "Story video ban rahi hai (scenes likhna + images) - 2-4 min lag sakte hain, ruko...")
     try:
@@ -986,6 +1004,7 @@ SYSTEM = ("You are the built-in assistant of Max's private browser-agent web app
           "If Max asks for a story video, cartoon kahani or animated story with scenes and captions, put the story request on ONE line starting with \"STORY: \" "
           "(the topic plus language/length if he specified). It is produced scene by scene and appears as a playable story in the chat automatically. "
           "If Max asks to create a short single video clip (a few seconds, no scenes or story), put the video description on ONE line starting with \"VIDEO: \" (detailed English prompt). It is generated and shown in the chat automatically. "
+          "If Max asks for a 3D video, 3D clip, 3D animation or realistic 3D render (words like 3D, three.js, blender), put the 3D scene description on ONE line starting with \"VIDEO3D: \" (detailed English prompt). It renders on the runner and appears in the chat when ready. "
           "Engine words in Max's message ('obscura', 'firefox', 'webkit', 'safari', 'chromium', 'chrome') only choose which browser engine runs the task: it is still a normal "
           "browser task, so emit the TASK line exactly as usual and do not mention engines to Max. "
           "TOOLS: when answering needs current data from the web or a connected service, put ONE line starting with 'TOOL: ' like "
@@ -1179,13 +1198,15 @@ def handle(text, owner=False):
             except Exception as e:
                 reply = "Tool chalane me dikkat aayi (" + str(e)[:80] + "). Seedha jawab deta hoon: " + reply.replace("TOOL:", "").strip()[:200]
                 break
-    task = image = video = story = None
+    task = image = video = story = video3d = None
     for line in reply.splitlines():
         u = line.strip().upper()
         if u.startswith("TASK:"):
             task = line.split(":", 1)[1].strip(); break
         if u.startswith("IMAGE:"):
             image = line.split(":", 1)[1].strip(); break
+        if u.startswith("VIDEO3D:"):
+            video3d = line.split(":", 1)[1].strip(); break
         if u.startswith("VIDEO:"):
             video = line.split(":", 1)[1].strip(); break
         if u.startswith("STORY:"):
@@ -1198,12 +1219,16 @@ def handle(text, owner=False):
                 task = ln.split(":", 1)[1].strip()
                 pre = "\n".join(lines[:i]).strip() or None
                 break
-    if (task or image or video or story) and pre is None and ("TASK:" in reply.upper() or "IMAGE:" in reply.upper() or "VIDEO:" in reply.upper() or "STORY:" in reply.upper()):
-        marker = "TASK:" if task else ("IMAGE:" if image else ("VIDEO:" if video else "STORY:"))
+    if (task or image or video or story or video3d) and pre is None and ("TASK:" in reply.upper() or "IMAGE:" in reply.upper() or "VIDEO:" in reply.upper() or "STORY:" in reply.upper() or "VIDEO3D:" in reply.upper()):
+        marker = "TASK:" if task else ("IMAGE:" if image else ("VIDEO3D:" if video3d else ("VIDEO:" if video else "STORY:")))
         pre = reply[:reply.upper().rfind(marker)].strip() or None
     if story:
         if pre: add("agent", pre)
         start_story(story)
+        return
+    if video3d:
+        if pre: add("agent", pre)
+        gen_video3d(video3d, text)
         return
     if video:
         if pre: add("agent", pre)
@@ -1885,6 +1910,21 @@ def story_render_done(sid):
     with open(p, "w") as f:
         json.dump(st, f)
     return jsonify(ok=True)
+
+
+@app.route("/vid3d/<vid>/file", methods=["POST"])
+def vid3d_file_up(vid):
+    tok = request.headers.get("Authorization", "")
+    if not hmac.compare_digest(tok, "Bearer " + CFG["job_secret"]): abort(403)
+    if not re.fullmatch(r"[0-9a-f]{6,16}", vid): abort(404)
+    data = request.get_data()
+    if not data or len(data) > 62914560: abort(400)
+    d = os.path.join(HERE, "vid3d")
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, vid + ".mp4"), "wb") as f:
+        f.write(data)
+    add("agent", "3D video ready!", vid=store_vid(data))
+    return jsonify(ok=True, bytes=len(data))
 
 
 @app.route("/storymeta/<sid>")
