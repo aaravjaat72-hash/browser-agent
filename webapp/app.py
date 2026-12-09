@@ -1240,7 +1240,7 @@ def handle(text, owner=False):
     for name in ENGINE_NAMES:
         if name in tl or any(a in tl for a in ENGINE_ALIASES.get(name, ())):
             engine = name; break
-    if engine:
+    if not engine:
         rot = int(get_meta("engine_rot", "0") or 0)
         engine = ENGINES[rot % 2]
         try: set_meta("engine_rot", str(rot + 1))
