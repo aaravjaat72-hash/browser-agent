@@ -91,8 +91,11 @@ def main():
         print("OCR chars:", len(txt))
 
     elif ACTION == "office2pdf":
+        before = set(os.listdir(WORK))
         run(["libreoffice", "--headless", "--norestore", "--convert-to", "pdf", "--outdir", WORK, src], timeout=600)
-        outs = [f for f in os.listdir(WORK) if f.lower().endswith(".pdf") and f != "src.pdf"]
+        outs = [f for f in os.listdir(WORK) if f.lower().endswith(".pdf") and f not in before]
+        if not outs:
+            outs = [f for f in os.listdir(WORK) if f.lower().endswith(".pdf")]
         if not outs:
             raise ValueError("PDF convert nahi hua")
         post_file(os.path.join(WORK, outs[0]), name=os.path.splitext(name)[0] + ".pdf")
