@@ -136,6 +136,53 @@ def main():
             raise
         post_file(out, name=os.path.splitext(name)[0] + "-nobg.png")
 
+    elif ACTION == "pdfsplit":
+        from pypdf import PdfReader, PdfWriter
+        spec = str(PARAMS.get("pages") or "1-3")
+        r = PdfReader(src)
+        w = PdfWriter()
+        n = len(r.pages)
+        for rng in spec.split(","):
+            rng = rng.strip()
+            if "-" in rng:
+                a, b = rng.split("-", 1)
+                idx = range(max(1, int(a)), min(n, int(b)) + 1)
+            else:
+                idx = [int(rng)]
+            for i in idx:
+                if 1 <= i <= n:
+                    w.add_page(r.pages[i - 1])
+        if len(w.pages) == 0:
+            raise ValueError("pages nahi mile (PDF me %d pages hain)" % n)
+        out = os.path.join(WORK, "split.pdf")
+        with open(out, "wb") as f:
+            w.write(f)
+        print("split %d of %d pages" % (len(w.pages), n))
+        post_file(out, name=os.path.splitext(name)[0] + "-pages.pdf")
+
+    elif ACTION == "imageresize":
+        from PIL import Image
+        im = Image.open(src)
+        fmt = re.sub(r"[^a-z]", "", str(PARAMS.get("format") or os.path.splitext(name)[1].lstrip(".") or "jpg").lower()) or "jpg"
+        if fmt == "jpeg":
+            fmt = "jpg"
+        w = int(PARAMS.get("width") or 0)
+        h = int(PARAMS.get("height") or 0)
+        if not w and not h:
+            w = 1080
+        if w and not h:
+            h = max(1, round(im.height * w / float(im.width)))
+        if h and not w:
+            w = max(1, round(im.width * h / float(im.height)))
+        q = max(30, min(95, int(PARAMS.get("quality") or 82)))
+        if fmt in ("jpg", "bmp"):
+            im = im.convert("RGB")
+        out = os.path.join(WORK, "resized." + fmt)
+        im.resize((w, h), Image.LANCZOS).save(out, quality=q, optimize=True)
+        a, b = os.path.getsize(src), os.path.getsize(out)
+        print("image %dx%d -> %dx%d, %d -> %d bytes" % (im.width, im.height, w, h, a, b))
+        post_file(out, name=os.path.splitext(name)[0] + "-%dx%d.%s" % (w, h, fmt))
+
     else:
         raise ValueError("unknown action: " + ACTION)
     print("HEAVY JOB DONE", ACTION)

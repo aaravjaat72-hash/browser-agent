@@ -44,6 +44,10 @@ jobs:
               sudo apt-get install -y -qq ghostscript >/dev/null
               gs --version
               ;;
+            pdfsplit|imageresize)
+              pip install -q pypdf pillow
+              python -c "import pypdf, PIL; print('pdf/img libs ok')"
+              ;;
             bgremove)
               pip install -q "rembg[cpu]" onnxruntime >/dev/null 2>&1 || pip install -q rembg onnxruntime
               python -c "import rembg; print('rembg ok')"
