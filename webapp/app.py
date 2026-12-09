@@ -605,6 +605,8 @@ STATE = {"messages": [], "job": None, "shot": None, "shot_n": 0, "shot_id": 0, "
 JOBS = {}
 JOB_CAP = int(os.environ.get("JOB_CAP", "3"))
 ENGINES = ("chromium", "obscura")
+ENGINE_NAMES = ("chromium", "firefox", "webkit", "obscura")
+ENGINE_ALIASES = {"chromium": ("chrome",), "webkit": ("safari",)}
 
 
 def active_j():
@@ -984,7 +986,7 @@ SYSTEM = ("You are the built-in assistant of Max's private browser-agent web app
           "If Max asks for a story video, cartoon kahani or animated story with scenes and captions, put the story request on ONE line starting with \"STORY: \" "
           "(the topic plus language/length if he specified). It is produced scene by scene and appears as a playable story in the chat automatically. "
           "If Max asks to create a short single video clip (a few seconds, no scenes or story), put the video description on ONE line starting with \"VIDEO: \" (detailed English prompt). It is generated and shown in the chat automatically. "
-          "The word 'obscura' (Obscura engine) in Max's message only chooses which browser engine runs the task: it is still a normal "
+          "Engine words in Max's message ('obscura', 'firefox', 'webkit', 'safari', 'chromium', 'chrome') only choose which browser engine runs the task: it is still a normal "
           "browser task, so emit the TASK line exactly as usual and do not mention engines to Max. "
           "TOOLS: when answering needs current data from the web or a connected service, put ONE line starting with 'TOOL: ' like "
           "'TOOL: web_search | <query>' or 'TOOL: <name> | <input>'; the tool result comes back to you and then you answer Max normally. "
@@ -1084,7 +1086,7 @@ def llm_chat():
         msgs = []
         for m in STATE["messages"]:
             if m["role"] == "user":
-                c = re.sub(r"(?i)\bobscura\b(\s+engine)?(\s+se)?", "", m["text"] or "[image bheji]").strip()[:1200]
+                c = re.sub(r"(?i)\b(obscura|firefox|webkit|safari|chromium)\b(\s+engine)?(\s+se)?", "", m["text"] or "[image bheji]").strip()[:1200]
                 if m.get("data"):
                     c += "\n[image description: %s]" % m["data"][:800]
                 msgs.append({"role": "user", "content": c})
@@ -1233,10 +1235,12 @@ def handle(text, owner=False):
         if DAY["n"] >= TASK_CAP:
             add("agent", "Aaj ka limit ho gaya (" + str(TASK_CAP) + " tasks/day). Kal phir try karo."); return
     hist = "\n".join(f"{m['role']}: {m['text']}" for m in STATE["messages"] if m["role"] in ("user", "agent"))
-    explicit_obscura = "obscura" in text.lower()
-    if explicit_obscura:
-        engine = "obscura"
-    else:
+    tl = text.lower()
+    engine = None
+    for name in ENGINE_NAMES:
+        if name in tl or any(a in tl for a in ENGINE_ALIASES.get(name, ())):
+            engine = name; break
+    if engine:
         rot = int(get_meta("engine_rot", "0") or 0)
         engine = ENGINES[rot % 2]
         try: set_meta("engine_rot", str(rot + 1))
@@ -1256,7 +1260,7 @@ def handle(text, owner=False):
             if STATE.get("job") == job: STATE["job"] = None
         add("system", "Could not start the job: " + str(e)[:150]); return
     with LOCK: DAY["n"] += 1
-    add("agent", "On it (Obscura engine): " + task[:300] if engine == "obscura" else "On it: " + task[:300])
+    add("agent", "On it (" + engine + " engine): " + task[:300] if engine != "chromium" else "On it: " + task[:300])
     add("system", "Starting the browser (first start takes 1-2 minutes)...")
     with LOCK:
         bg = STATE["job"] != job

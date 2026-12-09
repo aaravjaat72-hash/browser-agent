@@ -201,7 +201,10 @@ def main(task, history):
             ctx = b.contexts[0] if b.contexts else b.new_context(viewport={"width": 1280, "height": 800})
             page = ctx.new_page()
         else:
-            b = p.chromium.launch()
+            eng = os.environ.get("ENGINE", "chromium")
+            btype = {"firefox": p.firefox, "webkit": p.webkit}.get(eng, p.chromium)
+            post("status", "Starting " + eng + " engine")
+            b = btype.launch()
             ctx = b.new_context(viewport={"width": 1280, "height": 800})
             page = ctx.new_page()
         post("status", "Browser started")
