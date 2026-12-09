@@ -1009,6 +1009,83 @@ def gen_media(spec, raw):
         add("agent", "Media job dispatch nahi hua (" + str(e)[:100] + ").")
 
 
+ART_STYLES = {
+    "madhubani": "Madhubani folk art from Bihar: bold black outlines, flat vivid colors (red, yellow, green, blue, orange), intricate geometric borders and fill patterns, stylized flat two-dimensional figures, no shading, traditional Indian folk painting",
+    "ink wash": "sumi-e ink wash painting: flowing black and grey brush strokes on rice paper, minimalist, generous negative space",
+    "shadow puppet": "wayang shadow puppet theatre: dark ornate silhouettes with intricate cut-out patterns, warm amber backlight",
+    "paper cut": "paper cut-out collage: layered colored paper shapes with visible edges, craft texture, bold simple shapes",
+    "stained glass": "stained glass window: bold black lead lines, luminous colored glass segments, cathedral glow",
+    "anime": "2D anime film style: clean cel shading, expressive characters, vibrant painted backgrounds",
+    "warli": "Warli tribal art: white stick figures and geometric patterns on an earthy red-brown background, rhythmic minimal composition",
+    "blueprint": "technical blueprint: white line drawings on a deep blue grid, schematic look",
+    "ukiyo-e": "Japanese ukiyo-e woodblock print: flat color areas, bold outlines, nature motifs, Hokusai style",
+    "miniature": "Indian Mughal miniature painting: fine detail, rich gold and jewel tones, ornate borders, flattened perspective",
+}
+
+
+def detect_style(text):
+    t = text.lower()
+    for k in ("madhubani", "ink wash", "inkwash", "sumi", "shadow puppet", "wayang", "paper cut",
+              "stained glass", "anime", "warli", "blueprint", "ukiyo", "miniature", "mughal"):
+        if k in t:
+            return {"inkwash": "ink wash", "sumi": "ink wash", "wayang": "shadow puppet",
+                    "ukiyo": "ukiyo-e", "mughal": "miniature"}.get(k, k)
+    return "madhubani"
+
+
+def gen_artvid(spec, raw):
+    style = detect_style(raw + " " + spec)
+    sdesc = ART_STYLES[style]
+    subject = re.sub(r"(?i)madhubani|ink wash|inkwash|sumi-?e?|shadow puppets?|wayang|paper ?cut|stained glass|anime|warli|blueprint|ukiyo-?e|miniature|mughal|style|video|banao|banake|dikhao|me|mein", " ", spec)
+    subject = re.sub(r"\s+", " ", subject).strip() or spec
+    add("system", "Art video ban rahi hai (" + style + " style, FLUX artwork + animation) - 3-5 min lag sakte hain, ruko...")
+    out = nv_chat([
+        {"role": "system", "content": (
+            "You write scene plans for short vertical (9:16) art-style animated videos. "
+            "Output ONLY compact JSON, no markdown fences: {\"title\": str, \"lang\": \"hi\" or \"en\", "
+            "\"scenes\": [{\"caption\": str, \"image\": str, \"seconds\": int}]}. "
+            "5 to 8 scenes showing the subject beautifully, with variety (close-up, wide, detail, movement). "
+            "caption: ONE short line per scene in Hindi (Devanagari), poetic and simple. "
+            "image: a detailed English image prompt for that scene. EVERY image prompt MUST start with this exact style description: "
+            "\"" + sdesc + "\" and then describe the scene; repeat the full style text in every prompt so all scenes share one look; "
+            "vertical portrait composition, no text or letters in the image. seconds: 3 to 5.")},
+        {"role": "user", "content": ("Subject: " + subject + ". Style: " + style)[:800]}],
+        max_tokens=2600, temperature=0.7)
+    m = re.search(r"\{.*\}", out, re.S)
+    st = json.loads(m.group(0)) if m else {}
+    scenes = [x for x in (st.get("scenes") or []) if isinstance(x, dict) and x.get("caption") and x.get("image")][:10]
+    if len(scenes) < 3:
+        add("agent", "Art video ka scene plan nahi ban paya. Phir try karo.")
+        return
+    st["scenes"] = scenes
+    st["title"] = (st.get("title") or (style.title() + " Art"))[:80]
+    used = story_usage()
+    sid = uuid.uuid4().hex[:10]
+    d = os.path.join(HERE, "stories", sid)
+    os.makedirs(d, exist_ok=True)
+    try:
+        for i, x in enumerate(scenes):
+            x["seconds"] = min(6, max(3, int(x.get("seconds") or 4)))
+            img = gen_image(str(x["image"])[:600], enhance=False, size=(768, 1344))
+            with open(os.path.join(d, "%02d.jpg" % i), "wb") as f:
+                f.write(img)
+            x["img"] = "/storyimg/%s/%02d.jpg" % (sid, i)
+            x["audio"] = "/storyaudio/%s/%02d.mp3" % (sid, i)
+    except Exception as e:
+        add("agent", "Artwork generate nahi ho paya (" + str(e)[:80] + ").")
+        return
+    set_meta("story_img_n", str(used + len(scenes)))
+    with open(os.path.join(d, "story.json"), "w") as f:
+        json.dump(st, f)
+    warn = "\nNote: FLUX free limit ke paas hai." if used + len(scenes) > 50 else ""
+    add("agent", style.title() + " art video ready: " + st["title"] + " (" + str(len(scenes)) + " scenes). Play dabao!" + warn, story=sid)
+    try:
+        dispatch_story("art-" + sid, sid, st)
+        add("system", "HD MP4 render GitHub runner pe chal raha hai (~3-5 min). Story page ka Download MP4 button apne aap chalu ho jayega.")
+    except Exception as e:
+        add("system", "MP4 render dispatch nahi hua (" + str(e)[:80] + ").")
+
+
 def start_story(spec):
     add("system", "Story video ban rahi hai (scenes likhna + images) - 2-4 min lag sakte hain, ruko...")
     try:
@@ -1208,6 +1285,7 @@ SYSTEM = ("You are the built-in assistant of Max's private browser-agent web app
           "If Max asks to create a short single video clip (a few seconds, no scenes or story), put the video description on ONE line starting with \"VIDEO: \" (detailed English prompt). It is generated and shown in the chat automatically. "
           "If Max asks for a 3D video, 3D clip, 3D animation or realistic 3D render (words like 3D, three.js, blender), put the 3D scene description on ONE line starting with \"VIDEO3D: \" (detailed English prompt). It renders on the runner and appears in the chat when ready. "
           "If Max asks to download a public video, or to trim, convert, compress, transcribe, add subtitles to, or cut shorts from a video or audio he sent or linked, put the job on ONE line starting with \"MEDIA: \" in the form: MEDIA: <action> | <source> | <params>. action is one of: download, trim, convert, compress, transcribe, subtitles, shorts. source is the file URL, or the word latest for the newest video/audio Max uploaded, or fid:xxxx if he names one. params is comma key=value, only when needed (trim: start=10,end=25; convert: format=mp3 or gif or mp4; compress: crf=30; shorts: count=3,length=45). Downloads only from ordinary public sites; never paid-course or DRM platforms. "
+          "If Max asks for an art-style video or animation (madhubani, warli, anime, ink wash, paper cut, stained glass, ukiyo-e, shadow puppet, blueprint or mughal miniature style), put the style and subject on ONE line starting with \"ARTV: \" (for example: ARTV: madhubani elephant walking through a jungle). The artwork is painted by the image model in that style and animated automatically. "
           "If Max asks for a QR code (qr banao, qr code), put the exact content (link or text) on ONE line starting with \"QRCODE: \". The QR image is shown in the chat automatically. "
           "Engine words in Max's message ('obscura', 'firefox', 'webkit', 'safari', 'chromium', 'chrome') only choose which browser engine runs the task: it is still a normal "
           "browser task, so emit the TASK line exactly as usual and do not mention engines to Max. "
@@ -1412,9 +1490,11 @@ def handle(text, owner=False):
         # tool follow-up answers are final text - never re-scan them for intent lines
         add("agent", reply.strip())
         return
-    task = image = video = story = video3d = qrcode = media = None
+    task = image = video = story = video3d = qrcode = media = artv = None
     for line in reply.splitlines():
         u = line.strip().upper()
+        if u.startswith("ARTV:"):
+            artv = line.split(":", 1)[1].strip(); break
         if u.startswith("MEDIA:"):
             media = line.split(":", 1)[1].strip(); break
         if u.startswith("QRCODE:"):
@@ -1437,9 +1517,13 @@ def handle(text, owner=False):
                 task = ln.split(":", 1)[1].strip()
                 pre = "\n".join(lines[:i]).strip() or None
                 break
-    if (task or image or video or story or video3d or media) and pre is None and ("TASK:" in reply.upper() or "IMAGE:" in reply.upper() or "VIDEO:" in reply.upper() or "STORY:" in reply.upper() or "VIDEO3D:" in reply.upper() or "MEDIA:" in reply.upper()):
-        marker = "TASK:" if task else ("IMAGE:" if image else ("VIDEO3D:" if video3d else ("MEDIA:" if media else ("VIDEO:" if video else "STORY:"))))
+    if (task or image or video or story or video3d or media or artv) and pre is None and ("TASK:" in reply.upper() or "IMAGE:" in reply.upper() or "VIDEO:" in reply.upper() or "STORY:" in reply.upper() or "VIDEO3D:" in reply.upper() or "MEDIA:" in reply.upper() or "ARTV:" in reply.upper()):
+        marker = "TASK:" if task else ("IMAGE:" if image else ("VIDEO3D:" if video3d else ("ARTV:" if artv else ("MEDIA:" if media else ("VIDEO:" if video else "STORY:")))))
         pre = reply[:reply.upper().rfind(marker)].strip() or None
+    if artv:
+        if pre: add("agent", pre)
+        gen_artvid(artv, text)
+        return
     if media:
         if pre: add("agent", pre)
         gen_media(media, text)
