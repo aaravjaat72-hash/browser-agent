@@ -2537,12 +2537,49 @@ def job_secrets(job):
     return jsonify(secrets=out)
 
 
+
+HERMES_KEY_FILE = "/root/hermes-tools/api_key.txt"
+HERMES_API = os.environ.get("HERMES_API", "http://127.0.0.1:8642/v1/chat/completions")
+HERMES_MODEL = os.environ.get("HERMES_MODEL", "nvidia/nemotron-3-ultra-550b-a55b")
+HERMES_BACKEND = os.environ.get("NOVA_BACKEND", "").strip().lower() == "hermes"
+
+
+def hermes_chat(text, history=None):
+    """Send the chat turn to Hermes Agent's OpenAI-compatible API and return its reply.
+    Used only when NOVA_BACKEND=hermes; Nova's own pipeline stays intact otherwise."""
+    try:
+        key = open(HERMES_KEY_FILE).read().strip()
+    except Exception as e:
+        return "Hermes key file nahi mila: " + str(e)[:80]
+    msgs = []
+    for m in (history or [])[-8:]:
+        role = "user" if m.get("role") == "user" else "assistant"
+        if (m.get("text") or "").strip():
+            msgs.append({"role": role, "content": m["text"][:2000]})
+    if not msgs or msgs[-1].get("content", "").strip() != text:
+        msgs.append({"role": "user", "content": text})
+    body = json.dumps({"model": HERMES_MODEL, "messages": msgs}).encode()
+    req = urllib.request.Request(HERMES_API, body, {"Authorization": "Bearer " + key, "Content-Type": "application/json"})
+    try:
+        d = json.loads(urllib.request.urlopen(req, timeout=300).read())
+        out = ((d.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+        return out.strip() or "(Hermes ne khaali jawab diya)"
+    except Exception as e:
+        return "Hermes se jawab nahi aaya: " + str(e)[:120]
+
+
 @app.route("/api/send", methods=["POST"])
 @need_login
 def send():
     if not csrf_ok(): abort(403)
     text = (request.json or {}).get("text", "").strip()
     if not text: return jsonify(error="empty"), 400
+    if HERMES_BACKEND:
+        with LOCK:
+            hist = [m for m in STATE["messages"] if m["role"] in ("user", "agent")][-8:]
+        add("user", text)
+        add("agent", hermes_chat(text, hist))
+        return jsonify(ok=True)
     low = text.lower()
     if low.strip() in ("jobs", "job", "jobs?", "running", "tasks"):
         with LOCK:
