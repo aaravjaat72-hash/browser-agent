@@ -1522,10 +1522,12 @@ def gen_heavy(spec, raw):
         segs = parts[1:]
         params = {}
         while segs:
-            m = re.match(r"^(format|view|unit)\s*=\s*([a-z0-9,]+)$", segs[-1].strip().lower())
-            if not m:
+            toks = [t.strip() for t in segs[-1].strip().lower().split(",") if t.strip()]
+            kv = [re.match(r"^(format|view|unit)\s*=\s*([a-z0-9]+)$", t) for t in toks]
+            if not toks or any(not m for m in kv):
                 break
-            params[m.group(1)] = m.group(2)
+            for m in kv:
+                params[m.group(1)] = m.group(2)
             segs.pop()
         script = "|".join(segs).strip().strip("|").strip()
         if not script:
