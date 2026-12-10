@@ -244,22 +244,37 @@ def model3d_job():
     view = str(PARAMS.get("view") or "iso").lower()
     if view not in ("quad", "front", "back", "right", "left", "top", "iso"):
         view = "iso"
-    glb = os.path.join(WORK, "model.glb")
+    unit = re.sub(r"[^a-z]", "", str(PARAMS.get("unit") or "mm").lower()) or "mm"
+    if unit not in ("m", "cm", "mm", "um", "in", "ft"):
+        unit = "mm"
+    fmts = ["glb"]
+    for f in str(PARAMS.get("format") or "").replace(" ", ",").split(","):
+        f = re.sub(r"[^a-z0-9]", "", f.lower())
+        if f in ("stl", "obj", "step", "3mf", "glb") and f not in fmts:
+            fmts.append(f)
     png = os.path.join(WORK, "model.png")
     svg = os.path.join(WORK, "model.svg")
-    cmd = ["npx", "-y", "sculta-3d@0.4.6", "eval", "--strict", "--scene", "--view", view, "--size", "900",
-           "--out", glb, "--render", png, "--draw", svg, "--critique", script]
-    p = run(cmd, timeout=900, check=False)
-    print((p.stdout or "")[-1500:], flush=True)
-    print((p.stderr or "")[-800:], flush=True)
-    if p.returncode != 0 or not os.path.exists(glb):
-        raise RuntimeError("sculta fail (exit %s): %s" % (p.returncode, ((p.stderr or p.stdout or "")[-400:])))
-    print("glb", os.path.getsize(glb), "bytes", flush=True)
+    outs = []
+    for i, f in enumerate(fmts):
+        out = os.path.join(WORK, "model." + f)
+        cmd = ["npx", "-y", "sculta-3d@0.4.6", "eval", "--strict", "--scene", "--unit", unit, "--view", view,
+               "--size", "900", "--out", out, "--critique", script]
+        if i == 0:
+            cmd += ["--render", png, "--draw", svg]
+        p = run(cmd, timeout=900, check=False)
+        print((p.stdout or "")[-1200:], flush=True)
+        print((p.stderr or "")[-600:], flush=True)
+        if p.returncode != 0 or not os.path.exists(out):
+            raise RuntimeError("sculta fail on %s (exit %s): %s" % (f, p.returncode, ((p.stderr or p.stdout or "")[-400:])))
+        print(f, os.path.getsize(out), "bytes", flush=True)
+        outs.append(out)
     post_file(png, name="model-preview.png")
-    post_file(glb, name="model.glb")
+    for out in outs:
+        post_file(out, name=os.path.basename(out))
     if os.path.exists(svg):
         post_file(svg, name="model-blueprint.svg")
-    post_note("3D model ready: GLB (Blender/Unity me khulega), preview PNG, aur blueprint SVG. Sculta code se bana, koi GPU nahi.")
+    post_note("3D model ready: " + ", ".join(os.path.basename(o).upper() for o in outs) +
+              " + preview PNG + blueprint SVG. Sculta code se bana, koi GPU nahi.")
 
 
 def post_note(text):
